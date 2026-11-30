@@ -318,6 +318,55 @@ async def test_cashflow_forecast_starts_from_current_balance_of_manual_accounts(
     assert forecast.summary.starting_liquid_balance == Decimal("974.50")
 
 
+@pytest.mark.asyncio
+async def test_cashflow_forecast_excludes_reserved_balances(session):
+    """Provider-reported reserves do not extend the liquidity runway (ADR 0022)."""
+    from datetime import datetime, timezone
+
+    from app.models.account_reserved_balance import AccountReservedBalance
+    from app.models.bank_connection import BankConnection
+
+    user_id = uuid.uuid4()
+    ws = Workspace(id=uuid.uuid4(), name="Forecast Reserved WS", default_currency="USD")
+    session.add(ws)
+    await session.flush()
+
+    conn = BankConnection(
+        id=uuid.uuid4(), user_id=user_id, workspace_id=ws.id, provider="pluggy",
+        external_id="ext-reserved", institution_name="Mercado Pago",
+        credentials={}, status="active",
+        last_sync_at=datetime.now(timezone.utc), created_at=datetime.now(timezone.utc),
+    )
+    session.add(conn)
+    await session.flush()
+
+    account = Account(
+        id=uuid.uuid4(), user_id=user_id, workspace_id=ws.id, connection_id=conn.id,
+        name="Mercado Pago", type="checking",
+        balance=Decimal("1000.00"), currency="USD",
+    )
+    session.add(account)
+    await session.flush()
+    session.add(
+        AccountReservedBalance(
+            id=uuid.uuid4(), workspace_id=ws.id, account_id=account.id,
+            external_id="round-up", name="Round-up savings", currency="USD",
+            amount=Decimal("2000.00"),
+        )
+    )
+    await session.commit()
+
+    forecast = await generate_cashflow_forecast(
+        session,
+        ws.id,
+        horizon_days=30,
+        include_discretionary_burn=False,
+        reference_date=date(2026, 9, 1),
+    )
+
+    assert forecast.summary.starting_liquid_balance == Decimal("1000.00")
+
+
 async def _forecast_workspace(session, name):
     user_id = uuid.uuid4()
     ws = Workspace(id=uuid.uuid4(), name=name, default_currency="USD")
@@ -552,6 +601,74 @@ async def test_cashflow_forecast_counts_manual_bill_once_when_bank_rows_use_anot
     assert forecast.summary.total_projected_outflow == Decimal("240.00")
     bill_day = next(p for p in forecast.daily_trajectory if p.date == date(2026, 9, 15))
     assert bill_day.events == ["-120.00 Electricity"]
+
+
+_EXACT_PAYDAYS = (
+    date(2026, 7, 15), date(2026, 7, 31), date(2026, 8, 15),
+    date(2026, 8, 31), date(2026, 9, 15), date(2026, 9, 30),
+)
+_BIWEEKLY_PAYDAYS = (
+    date(2026, 7, 22), date(2026, 8, 5), date(2026, 8, 19),
+    date(2026, 9, 2), date(2026, 9, 16), date(2026, 9, 30),
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("history", "rule_settings", "projected_income"),
+    [
+        (_EXACT_PAYDAYS, {}, "6000.00"),
+        (_BIWEEKLY_PAYDAYS, {}, "12000.00"),
+        # 15 Aug 2026 is a Saturday: the bank pays on Friday the 14th.
+        (
+            (date(2026, 7, 15), date(2026, 7, 31), date(2026, 8, 14),
+             date(2026, 8, 31), date(2026, 9, 15), date(2026, 9, 30)),
+            {},
+            "6000.00",
+        ),
+        # Or on Monday the 17th.
+        (
+            (date(2026, 7, 15), date(2026, 7, 31), date(2026, 8, 17),
+             date(2026, 8, 31), date(2026, 9, 15), date(2026, 9, 30)),
+            {},
+            "6000.00",
+        ),
+        (_EXACT_PAYDAYS, {"weekend_adjustment": "previous_friday"}, "6000.00"),
+        (_EXACT_PAYDAYS, {"weekend_adjustment": "next_monday"}, "6000.00"),
+        (_EXACT_PAYDAYS, {"end_date": date(2027, 12, 31)}, "6000.00"),
+        (_BIWEEKLY_PAYDAYS, {"weekend_adjustment": "previous_friday"}, "12000.00"),
+    ],
+    ids=[
+        "twice-monthly-payroll", "separate-biweekly-payroll",
+        "weekend-payday-paid-friday", "weekend-payday-paid-monday",
+        "rule-moves-to-friday", "rule-moves-to-monday", "rule-with-end-date",
+        "separate-biweekly-payroll-rule-moves-to-friday",
+    ],
+)
+async def test_cashflow_forecast_matches_monthly_payroll_by_date(
+    session, history, rule_settings, projected_income,
+):
+    user_id, ws, checking = await _forecast_workspace(session, "Forecast Twice Monthly Payroll")
+    for next_date in (date(2026, 10, 15), date(2026, 10, 31)):
+        payroll = _manual_recurring(
+            user_id, ws.id, checking.id, "Payroll", "monthly", next_date,
+            amount=Decimal("1000.00"), **rule_settings,
+        )
+        payroll.type = "credit"
+        session.add(payroll)
+    for tx_date in history:
+        session.add(_posted_debit(
+            user_id, ws.id, checking.id, "Payroll", "1000.00", tx_date,
+            source="sync", type="credit",
+        ))
+    await session.commit()
+
+    forecast = await generate_cashflow_forecast(
+        session, ws.id, horizon_days=91, include_discretionary_burn=False,
+        reference_date=date(2026, 10, 1),
+    )
+
+    assert forecast.summary.total_projected_inflow == Decimal(projected_income)
 
 
 @pytest.mark.asyncio

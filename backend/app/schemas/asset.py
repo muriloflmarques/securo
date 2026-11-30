@@ -1,9 +1,34 @@
 import uuid
 from datetime import date as _date, datetime
 from decimal import Decimal
-from typing import Optional
+from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
+
+from app.core.money import MAX_MONEY_AMOUNT, bounded_asset_value
+from app.schemas.ordering import OrderedIds
+
+
+def _bounded_asset_amount(value: Optional[Decimal], field: str) -> Optional[Decimal]:
+    """A price or opening value as its column holds it, or a readable 422.
+
+    Valuations are Numeric(19, 6) and prices Numeric(15, 2): thirteen integer
+    digits either way. Past that the database refused the row at flush and the
+    route answered 500 (issue #641)."""
+    if value is None:
+        return None
+    if not value.is_finite():
+        raise ValueError(f"{field} must be a finite number")
+    if abs(value) > MAX_MONEY_AMOUNT:
+        raise ValueError(f"{field} must be at most {MAX_MONEY_AMOUNT}")
+    return value
+
+
+#: How an asset's current value is kept: recorded by hand, projected by a
+#: growth rule, or read from the market through its ticker. The jobs, the
+#: import and the screens know only these three, so anything else is refused
+#: when it arrives instead of being stored and never priced.
+AssetValuationMethod = Literal["manual", "growth_rule", "market_price"]
 
 
 class AssetCreate(BaseModel):
@@ -11,7 +36,7 @@ class AssetCreate(BaseModel):
     type: str
     currency: str = "USD"
     units: Optional[Decimal] = None
-    valuation_method: str = "manual"
+    valuation_method: AssetValuationMethod = "manual"
     purchase_date: Optional[_date] = None
     purchase_price: Optional[Decimal] = None
     sell_date: Optional[_date] = None
@@ -35,6 +60,11 @@ class AssetCreate(BaseModel):
     # service seeds the buy at the live quote ("bought at market now").
     unit_price: Optional[Decimal] = None
 
+    @field_validator("purchase_price", "sell_price", "current_value")
+    @classmethod
+    def bound_amounts(cls, value: Optional[Decimal], info: ValidationInfo) -> Optional[Decimal]:
+        return _bounded_asset_amount(value, info.field_name or "amount")
+
     @field_validator("external_id")
     @classmethod
     def normalize_external_id(cls, value: Optional[str]) -> Optional[str]:
@@ -53,7 +83,7 @@ class AssetUpdate(BaseModel):
     type: Optional[str] = None
     currency: Optional[str] = None
     units: Optional[Decimal] = None
-    valuation_method: Optional[str] = None
+    valuation_method: Optional[AssetValuationMethod] = None
     purchase_date: Optional[_date] = None
     purchase_price: Optional[Decimal] = None
     sell_date: Optional[_date] = None
@@ -70,6 +100,17 @@ class AssetUpdate(BaseModel):
     group_id: Optional[uuid.UUID] = None
     ticker: Optional[str] = None
     ticker_exchange: Optional[str] = None
+
+    @field_validator("purchase_price", "sell_price")
+    @classmethod
+    def bound_amounts(cls, value: Optional[Decimal], info: ValidationInfo) -> Optional[Decimal]:
+        return _bounded_asset_amount(value, info.field_name or "amount")
+
+
+class AssetReorder(BaseModel):
+    """The holdings of one wallet (or of no wallet) in the order to show them."""
+
+    asset_ids: OrderedIds
 
 
 class AssetRead(BaseModel):
@@ -106,6 +147,9 @@ class AssetRead(BaseModel):
     last_price: Optional[float] = None
     last_price_at: Optional[datetime] = None
     logo_url: Optional[str] = None
+    # Date the sync provider says current_value refers to. Lets the UI flag a
+    # synced position whose provider stopped updating the value.
+    provider_value_date: Optional[_date] = None
     # Ledger-derived fields (issue #235). average_price = weighted-average cost
     # per unit (preço médio); total_invested = cost basis of the held units;
     # realized_gain = cumulative gain/loss from sells; transaction_count lets
@@ -114,17 +158,29 @@ class AssetRead(BaseModel):
     total_invested: Optional[float] = None
     realized_gain: Optional[float] = None
     transaction_count: int = 0
+    # Closed holdings only (sell_date set), on list and single reads: what the
+    # sold units cost (`sold_cost`) and brought in after sell fees
+    # (`sale_proceeds`), and the average buy and sell price per unit, in the
+    # units held after any split. From the ledger, or from the purchase and
+    # sell prices of a holding sold by hand. Null otherwise.
+    average_buy_price: Optional[float] = None
+    average_sell_price: Optional[float] = None
+    sold_cost: Optional[float] = None
+    sale_proceeds: Optional[float] = None
 
     model_config = ConfigDict(from_attributes=True)
 
 
 class AssetTransactionCreate(BaseModel):
-    kind: str  # buy | sell
-    quantity: Decimal
-    price: Decimal
+    kind: str  # buy | sell | split
+    quantity: Optional[Decimal] = None  # required for a buy or sell
+    price: Optional[Decimal] = None  # required for a buy or sell
     fee: Decimal = Decimal("0")
     date: _date
     notes: Optional[str] = None
+    # Split only: units held before → after (a 100-for-1 split is 1 → 100).
+    old_units: Optional[int] = None
+    new_units: Optional[int] = None
 
 
 class AssetTransactionUpdate(BaseModel):
@@ -134,6 +190,8 @@ class AssetTransactionUpdate(BaseModel):
     fee: Optional[Decimal] = None
     date: Optional[_date] = None
     notes: Optional[str] = None
+    old_units: Optional[int] = None
+    new_units: Optional[int] = None
 
 
 class AssetBuyCreate(BaseModel):
@@ -159,6 +217,9 @@ class AssetTransactionRead(BaseModel):
     date: _date
     source: str
     notes: Optional[str] = None
+    # Split only: the units held before and after it (null on buys and sells).
+    old_units: Optional[int] = None
+    new_units: Optional[int] = None
     # Denormalized holding context so the global transactions tab can render
     # rows without an extra per-row asset lookup.
     asset_name: Optional[str] = None
@@ -183,6 +244,26 @@ class MarketSymbolQuote(BaseModel):
     logo_url: Optional[str] = None
 
 
+class AssetPriceRefreshResult(BaseModel):
+    """Outcome of a portfolio-wide price refresh (issue #778).
+
+    Same counters the scheduled task returns, so the UI can say how many
+    holdings actually got a new quote instead of claiming success blindly.
+    """
+
+    refreshed: int
+    skipped: int
+    rate_limited: int
+
+
+class ArchivedAssetCountsRead(BaseModel):
+    """Archived holding counts for a workspace, broken down by wallet."""
+
+    count: int
+    by_wallet: dict[str, int]
+    ungrouped: int
+
+
 class MarketSymbolMatch(BaseModel):
     """A single search result returned by /assets/market/search."""
 
@@ -192,9 +273,109 @@ class MarketSymbolMatch(BaseModel):
     quote_type: Optional[str] = None
 
 
+class HoldingTradeImportIssueRead(BaseModel):
+    """A connected holding whose provider trades could not be imported:
+    the history the provider returned doesn't add up to the share count it
+    reports (``incomplete``), or it returned none (``no_history``)."""
+
+    connection_id: uuid.UUID
+    asset_id: uuid.UUID
+    name: str
+    ticker: Optional[str] = None
+    status: Literal["incomplete", "no_history"]
+
+
+class HoldingTradeImportRead(BaseModel):
+    """Whether bank sync imports the trades behind connected holdings."""
+
+    available: bool
+    enabled: bool
+    issues: list[HoldingTradeImportIssueRead] = Field(default_factory=list)
+
+
+class BenchmarkMatch(BaseModel):
+    """A searchable comparison index exposed by a benchmark provider."""
+
+    symbol: str
+    name: str
+    exchange: Optional[str] = None
+    provider: str
+
+
+BenchmarkSourceError = Literal["unavailable", "rate_limited", "no_data", "no_fx_rate"]
+
+
+class BenchmarkPerformanceRead(BaseModel):
+    """Final metrics for one of the requested comparison indices."""
+
+    key: str
+    symbol: str
+    provider: str
+    #: First date this benchmark is compared from: the portfolio's start, or
+    #: the benchmark's first close when its history begins later. None when
+    #: it has no usable data. Its return and excess cover this date to the end.
+    start_date: Optional[_date] = None
+    benchmark_return: Optional[float] = None
+    excess_return: Optional[float] = None
+    source_error: Optional[BenchmarkSourceError] = None
+
+
+class PortfolioPerformancePoint(BaseModel):
+    date: _date
+    portfolio: float
+    #: The first requested benchmark's value; None before its start or when it failed.
+    benchmark: Optional[float] = None
+    #: Only benchmarks that have started by this date, rebased to 0 on their start.
+    benchmarks: dict[str, float] = Field(default_factory=dict)
+
+
+PerformanceMethod = Literal["twr", "mwr"]
+
+
+class MoneyWeightedSeriesRead(BaseModel):
+    """What a money-weighted return between any two points is solved from.
+
+    Each list is aligned with ``PortfolioPerformanceRead.points``: the value
+    held at that point and the money put in and taken out on that date, as a
+    pair of positive amounts. Benchmarks are keyed like ``points[].benchmarks`` and hold
+    the shadow portfolio that received the same money.
+    """
+
+    values: list[float] = Field(default_factory=list)
+    flows: list[tuple[float, float]] = Field(default_factory=list)
+    benchmark_values: dict[str, list[float]] = Field(default_factory=dict)
+    benchmark_flows: dict[str, list[tuple[float, float]]] = Field(default_factory=dict)
+
+
+class PortfolioPerformanceRead(BaseModel):
+    benchmark_symbol: Optional[str] = None
+    benchmark_provider: Optional[str] = None
+    method: PerformanceMethod = "twr"
+    period: str
+    start_date: _date
+    end_date: _date
+    portfolio_return: Optional[float] = None
+    benchmark_return: Optional[float] = None
+    excess_return: Optional[float] = None
+    benchmarks: list[BenchmarkPerformanceRead] = Field(default_factory=list)
+    points: list[PortfolioPerformancePoint] = Field(default_factory=list)
+    # Only for the money-weighted method, so the client can measure a range.
+    money_weighted: Optional[MoneyWeightedSeriesRead] = None
+
+
 class AssetValueCreate(BaseModel):
     amount: Decimal
     date: _date
+
+    @field_validator("amount")
+    @classmethod
+    def check_amount_bounds(cls, value: Decimal) -> Decimal:
+        # The column's own ceiling, both sides, the same rule the values the
+        # backend works out follow (ADR 0008). Without it a larger value
+        # reached the driver and came back as a raw database error instead of
+        # a 422 (issue #642); the negative side and `-Infinity` had the same
+        # hole.
+        return bounded_asset_value(value)
 
 
 class AssetValueRead(BaseModel):
@@ -205,3 +386,10 @@ class AssetValueRead(BaseModel):
     source: str
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class PortfolioInvestedPoint(BaseModel):
+    """Net money put into the charted assets, as of ``date``."""
+
+    date: _date
+    amount: float

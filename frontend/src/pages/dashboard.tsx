@@ -11,6 +11,7 @@ import { toast } from 'sonner'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Button } from '@/components/ui/button'
 import { ProjectedTransactionBadge } from '@/components/projected-transaction-badge'
+import { PaybackBadge } from '@/components/payback-badge'
 import {
   Select,
   SelectContent,
@@ -39,9 +40,8 @@ import {
   DefaultTooltipContent,
   ResponsiveContainer,
 } from 'recharts'
-import { Check, CheckCircle2, CalendarIcon, ChevronDown, Clock, Paperclip, Plus, RotateCcw, Target, ArrowUpDown, HelpCircle, EyeClosed, AlertCircle, LayoutDashboard } from 'lucide-react'
+import { Check, CheckCircle2, CalendarIcon, ChevronDown, Clock, Paperclip, Plus, RotateCcw, ArrowUpDown, HelpCircle, EyeClosed, AlertCircle, LayoutDashboard } from 'lucide-react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { ICON_MAP } from '@/lib/category-icons'
 import { PageHeader } from '@/components/page-header'
 import { PageRefreshButton } from '@/components/page-refresh-button'
 import { BudgetSpendingProgress } from '@/components/budget-spending-progress'
@@ -50,7 +50,7 @@ import { CategorySplitBadge, TransactionCategoryIcon } from '@/components/catego
 import { isSplitByCategory, projectedSplitSource } from '@/lib/category-lines'
 import { AccountIcon } from '@/components/account-icon'
 import { TransactionDrillDown, type DrillDownFilter } from '@/components/transaction-drill-down'
-import { TransactionDialog, type TransactionSavePayload } from '@/components/transaction-dialog'
+import { TransactionDialog, type SaveAction, type TransactionSavePayload } from '@/components/transaction-dialog'
 import { extractApiError } from '@/lib/api-errors'
 import { TransactionCalendarView } from '@/components/transaction-calendar-view'
 import { TransactionsViewSwitcher, type TransactionsViewMode } from '@/components/transactions-view-switcher'
@@ -58,20 +58,24 @@ import { RuleDialog, type RuleDialogInitialData } from '@/components/rule-dialog
 import { usePrivacyMode } from '@/hooks/use-privacy-mode'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { useAuth } from '@/contexts/auth-context'
+import { useCanWrite, useHasModule } from '@/contexts/workspace-context'
 import { useCollectionFilter } from '@/contexts/collection-filter-context'
-import { useWorkspace } from '@/contexts/workspace-context'
 import { resolveDateFnsLocale } from '@/lib/date-fns-locale'
 import type { Rule, Transaction } from '@/types'
-import { formatCompactCurrency, formatCurrency } from '@/lib/format'
+import { formatCompactCurrency, formatCurrency, ltrAmount } from '@/lib/format'
 import { shouldShowPendingBadge } from '@/lib/transaction-status'
 import { getDashboardBalances } from '@/lib/dashboard-balances'
 import { readCalendarDateBasis } from '@/lib/transaction-calendar'
+import { listDate } from '@/lib/list-date'
+import { ReportingDateBadge } from '@/components/reporting-date-badge'
 import { WidgetGrid } from '@/components/widget-grid'
 import {
   AgingWidget,
   AssistantWidget,
   CreditCardsWidget,
   InvoicesDueWidget,
+  PluginWidget,
+  FlaggedWidget,
   InvoiceTotalsWidget,
   MonthResultWidget,
   RecurringRevenueWidget,
@@ -80,8 +84,9 @@ import {
   UpcomingWidget,
   type DashboardScope,
 } from '@/components/dashboard-widgets'
-import { DASHBOARD_WIDGETS } from '@/lib/library'
+import { DASHBOARD_WIDGETS, type WidgetEntry } from '@/lib/library'
 import { useLayout } from '@/hooks/use-layout'
+import { usePluginWidgets } from '@/hooks/use-plugin-reports'
 import { useEntryAvailability } from '@/hooks/use-entry-availability'
 import { useLibrary } from '@/contexts/library-context'
 
@@ -141,24 +146,31 @@ export default function DashboardPage() {
   const { mask, privacyMode, MASK } = usePrivacyMode()
   const isMobile = useIsMobile()
   const { user } = useAuth()
-  const { canWrite, hasModule } = useWorkspace()
+  const canWrite = useCanWrite()
   const [quickAddOpen, setQuickAddOpen] = useState(false)
   const userCurrency = user?.preferences?.currency_display ?? 'USD'
   const displayName = user?.preferences?.display_name || ''
   const locale = useDisplayLocale()
   const dateLocale = useDateLocale()
-  const dashboardLayout = useLayout('dashboard')
+  // The installed plugins' widgets join Securo's own (ADR 0034).
+  const { entries: pluginWidgets } = usePluginWidgets()
+  const dashboardLayout = useLayout('dashboard', pluginWidgets)
   const { openLibrary } = useLibrary()
   const [editing, setEditing] = useState(false)
   // A widget this workspace can't run (invoices in a Personal one, the agent
   // with agents off) isn't drawn, but stays in the saved arrangement.
   const unavailable = useEntryAvailability()
-  const availableWidgets = DASHBOARD_WIDGETS.filter((entry) => unavailable(entry) === null)
+  const availableWidgets: WidgetEntry[] = [
+    ...DASHBOARD_WIDGETS.filter((entry) => unavailable(entry) === null),
+    ...(pluginWidgets ?? []),
+  ]
   const availableIds = new Set(availableWidgets.map((entry) => entry.id))
   const gridItems = dashboardLayout.items.filter((item) => availableIds.has(item.id))
   const keptItems = dashboardLayout.items.filter((item) => !availableIds.has(item.id))
   // A widget that isn't on the dashboard doesn't load its data.
   const shows = (id: string) => dashboardLayout.ready && dashboardLayout.ids.includes(id)
+  // A module off the workspace's list answers 404, so its reads are skipped.
+  const hasModule = useHasModule()
 
   const greeting = (() => {
     const hour = new Date().getHours()
@@ -223,6 +235,12 @@ export default function DashboardPage() {
     setSearchParams(params, { replace: true })
   }, [selectedMonth, txViewMode, calendarSelectedDate, setSearchParams])
   const [editingTx, setEditingTx] = useState<Transaction | null>(null)
+  // Snapshot of the drill-down rows for "Save & next", so rows a save removes don't shift "next".
+  const [editQueue, setEditQueue] = useState<Transaction[]>([])
+  const nextInQueue = (id: string) => {
+    const index = editQueue.findIndex((tx) => tx.id === id)
+    return index >= 0 ? editQueue[index + 1] ?? null : null
+  }
   const [dialogOpen, setDialogOpen] = useState(false)
   const [createRuleOpen, setCreateRuleOpen] = useState(false)
   const [createRuleInitialData, setCreateRuleInitialData] = useState<RuleDialogInitialData | undefined>(undefined)
@@ -368,6 +386,7 @@ export default function DashboardPage() {
     queryKey: ['groups', 'all'],
     queryFn: () => groupsApi.list(true),
     staleTime: 60_000,
+    enabled: hasModule('split_groups'),
   })
   const groupNameById = useMemo(() => {
     const map = new Map<string, string>()
@@ -384,7 +403,7 @@ export default function DashboardPage() {
   const { data: budgetComparison } = useQuery({
     queryKey: ['budgets', 'comparison', selectedMonth],
     queryFn: () => budgets.comparison(monthParam),
-    enabled: shows('spending-by-category'),
+    enabled: shows('spending-by-category') && hasModule('budgets'),
   })
 
   const { data: categoriesList } = useQuery({
@@ -405,21 +424,101 @@ export default function DashboardPage() {
   const { data: payeesList } = useQuery({
     queryKey: ['payees'],
     queryFn: payeesApi.list,
+    enabled: hasModule('payees'),
   })
 
   const { data: goalsSummary } = useQuery({
     queryKey: ['goals', 'summary'],
     queryFn: () => goalsApi.summary(3),
-    enabled: shows('goals'),
+    enabled: shows('goals') && hasModule('goals'),
   })
 
+  // Unlike updateMutation, this leaves the panel and dialog open.
+  const quickCategorizeMutation = useMutation({
+    mutationFn: ({ id, categoryId }: { id: string; categoryId: string }) =>
+      transactions.update(id, { category_id: categoryId }),
+    onSuccess: () => invalidateFinancialQueries(queryClient),
+    onError: (err: unknown) => toast.error(extractApiError(err, t('common.error'))),
+  })
+
+  // The queue only fixes the order. A save can change other rows (a quick pick, or
+  // an installment saved for the whole series), so each row is re-read before it
+  // opens. Shared rows belong to another workspace and can't be re-read here.
+  const refreshTx = (tx: Transaction) => (tx.is_shared ? Promise.resolve(tx) : transactions.get(tx.id))
+
+  const findNextToEdit = async (id: string, request: number) => {
+    const start = editQueue.findIndex((tx) => tx.id === id)
+    if (start < 0) return null
+    for (const queued of editQueue.slice(start + 1)) {
+      let fresh: Transaction
+      try {
+        fresh = await refreshTx(queued)
+      } catch (err) {
+        // A row deleted since the panel loaded is skipped. Any other failure stops
+        // here; the row is still in the panel to open again.
+        if ((err as { response?: { status?: number } })?.response?.status === 404) continue
+        if (request === openRequest.current) toast.error(extractApiError(err, t('common.error')))
+        return null
+      }
+      // A row categorized or ignored since the panel loaded no longer belongs in
+      // "Categorize now" (the panel lists neither).
+      if (drillDown?.uncategorized && (fresh.category_id || fresh.is_ignored || isSplitByCategory(fresh))) continue
+      return fresh
+    }
+    return null
+  }
+
+  // Only the latest click opens: an older, slower read must not replace it. Closing
+  // the dialog also moves it on, so a late "Save & next" can't reopen anything.
+  const openRequest = useRef(0)
+  const openFromDrillDown = async (tx: Transaction, queue: Transaction[]) => {
+    const request = ++openRequest.current
+    try {
+      const fresh = await refreshTx(tx)
+      if (request !== openRequest.current) return
+      setEditQueue(queue)
+      setEditingTx(fresh)
+      setDialogOpen(true)
+    } catch (err) {
+      if (request === openRequest.current) toast.error(extractApiError(err, t('common.error')))
+    }
+  }
+
+  // Kept apart from the save, so a lookup the user walked away from can't keep
+  // a newly opened dialog busy.
+  const [loadingNext, setLoadingNext] = useState(false)
+
+  const closeEditDialog = () => {
+    openRequest.current++
+    setLoadingNext(false)
+    setDialogOpen(false)
+    setEditingTx(null)
+    setEditQueue([])
+  }
+
+  const openNextAfterSave = async (id: string, request: number) => {
+    setLoadingNext(true)
+    const next = await findNextToEdit(id, request)
+    if (request !== openRequest.current) return
+    setLoadingNext(false)
+    if (next) setEditingTx(next)
+    else closeEditDialog()
+  }
+
   const updateMutation = useMutation({
-    mutationFn: ({ id, ...data }: TransactionSavePayload & { id: string }) =>
-      transactions.update(id, data),
-    onSuccess: () => {
+    mutationFn: ({ id, ...data }: TransactionSavePayload & { id: string; action?: SaveAction }) => {
+      // `action` only steers what happens after the save; it is not a field.
+      const payload = { ...data }
+      delete payload.action
+      return transactions.update(id, payload)
+    },
+    onMutate: () => openRequest.current,
+    onSuccess: (_saved, { id, action }, request) => {
       invalidateFinancialQueries(queryClient)
-      setDialogOpen(false)
-      setEditingTx(null)
+      // The dialog was closed (and maybe another row opened) during the save.
+      if (request !== openRequest.current) return
+      if (action === 'saveAndNext') void openNextAfterSave(id, request)
+      else closeEditDialog()
     },
   })
 
@@ -427,8 +526,7 @@ export default function DashboardPage() {
     mutationFn: (id: string) => transactions.delete(id),
     onSuccess: () => {
       invalidateFinancialQueries(queryClient)
-      setDialogOpen(false)
-      setEditingTx(null)
+      closeEditDialog()
     },
   })
 
@@ -436,8 +534,7 @@ export default function DashboardPage() {
     mutationFn: (pairId: string) => transactions.unlinkTransfer(pairId),
     onSuccess: () => {
       invalidateFinancialQueries(queryClient)
-      setDialogOpen(false)
-      setEditingTx(null)
+      closeEditDialog()
     },
   })
 
@@ -540,23 +637,43 @@ export default function DashboardPage() {
   const projectedBalance = summary?.projected_balance_primary ?? Object.values(summary?.projected_balance ?? {}).reduce((a, b) => a + Number(b), 0)
   const hasProjectedBalance = Math.abs(projectedBalance - totalBalance) >= 0.01
   const assetsValue = summary?.assets_value_primary ?? Object.values(summary?.assets_value ?? {}).reduce((a, b) => a + b, 0)
+  // While the summary is loading or has failed, fall back to the account list
+  // so the investment row keeps showing the balance it showed before (#959).
+  // The list only holds today's balances, so a past month has nothing to show.
+  const investmentAccountsFromList = useMemo(() => (accountsList ?? [])
+    .filter((a) => (activeAccountIds ? activeAccountIds.includes(a.id) : true) && a.type === 'investment')
+    .reduce((sum, a) => sum + Number(a.balance_primary ?? a.current_balance), 0),
+    [accountsList, activeAccountIds])
+  // A collection with no accounts gets no account-only figures: the summary
+  // request carries no filter and would return workspace-wide totals.
+  const investmentAccountsValue = noAccounts
+    ? 0
+    : summary
+      ? (summary.investment_accounts_primary
+        ?? Object.values(summary.investment_accounts ?? {}).reduce((a, b) => a + Number(b), 0))
+      : (selectedMonth === currentMonth() ? investmentAccountsFromList : 0)
 
-  // Available balance: checking/savings accounts only — what's actually
-  // spendable today, as opposed to `totalBalance` (net worth: accounts +
-  // investments - open card bills). Scoped to the active Collection filter,
-  // same as the rest of the dashboard.
+  // Available balance: checking/savings/wallet — spendable / near-liquid cash.
+  // Investment brokerage accounts are excluded (issue #959); they show under
+  // net worth as "Investment accounts", not as available cash. Scoped to the
+  // active Collection filter, same as the rest of the dashboard.
   const availableBalanceAccounts = useMemo(() => {
     const all = accountsList ?? []
     const scoped = activeAccountIds ? all.filter((a) => activeAccountIds.includes(a.id)) : all
-    return scoped.filter((a) => a.type === 'checking' || a.type === 'savings')
+    return scoped.filter((a) => a.type === 'checking' || a.type === 'savings' || a.type === 'wallet')
   }, [accountsList, activeAccountIds])
-  const fallbackAvailableBalance = availableBalanceAccounts.reduce(
+  const availableBalanceFromAccounts = availableBalanceAccounts.reduce(
     (sum, a) => sum + Number(a.balance_primary ?? a.current_balance), 0,
   )
-  const {
-    availableBalance,
-    projectedAvailableBalance,
-  } = getDashboardBalances(summary, fallbackAvailableBalance)
+  // The headline and its captions stay on the account list, so they agree with
+  // the account chips beside them. The summary's cash figure is cut off at the
+  // selected month's end, so it only fits the net-worth breakdown, next to
+  // total_balance, which uses the same cutoff (#959 review).
+  const netWorthCashBalance = noAccounts
+    ? 0
+    : (summary?.cash_balance_primary ?? availableBalanceFromAccounts)
+  const availableBalance = availableBalanceFromAccounts
+  const { projectedAvailableBalance } = getDashboardBalances(summary, availableBalanceFromAccounts)
   // A foreign account without a real FX rate is summed at its native amount,
   // so the headline total is an estimate; say so instead of hiding it (#1165).
   const availableBalanceHasFxFallback = availableBalanceAccounts.some((a) => a.fx_fallback)
@@ -571,13 +688,6 @@ export default function DashboardPage() {
     .filter((a) => (activeAccountIds ? activeAccountIds.includes(a.id) : true) && a.type === 'credit_card'))
   const loanBalance = (accountsList ?? [])
     .filter((a) => (activeAccountIds ? activeAccountIds.includes(a.id) : true) && a.type === 'loan')
-    .reduce((sum, a) => sum + Number(a.balance_primary ?? a.current_balance), 0)
-  // Net worth's "Available balance" breakdown row: every account that is not
-  // a card or loan (unlike the headline `availableBalance`, which is
-  // checking/savings only), so with the card and loan rows it reconciles with
-  // `totalBalance` — which sums all account types.
-  const nonCardAccountsBalance = (accountsList ?? [])
-    .filter((a) => (activeAccountIds ? activeAccountIds.includes(a.id) : true) && a.type !== 'credit_card' && a.type !== 'loan')
     .reduce((sum, a) => sum + Number(a.balance_primary ?? a.current_balance), 0)
 
   // Savings rate & projection
@@ -676,6 +786,10 @@ export default function DashboardPage() {
     showPendingBadge: boolean
     /** Set when the row is split across categories, to label its parts. */
     splitSource: Transaction | null
+    /** Settlements a credit pays back, to mark it as a payback. */
+    settled_by: Transaction['settled_by']
+    /** Underlying real transaction when this row is not a virtual projection. */
+    txRef: Transaction | null
   }
 
   const [txPerPage, setTxPerPage] = useState<number>(() => {
@@ -705,7 +819,8 @@ export default function DashboardPage() {
       rows.push({
         key: tx.id,
         description: tx.description,
-        date: tx.date,
+        // The month holds a card row on its bill's due date in accrual mode.
+        date: listDate(tx),
         type: tx.type,
         amount: displayAmount,
         amountPrimary: tx.amount_primary != null ? Number(tx.amount_primary) : null,
@@ -727,6 +842,8 @@ export default function DashboardPage() {
         totalInstallments: tx.total_installments,
         showPendingBadge: shouldShowPendingBadge(tx),
         splitSource: isSplitByCategory(tx) ? tx : null,
+        settled_by: tx.settled_by,
+        txRef: tx,
       })
     }
     for (const pt of projectedTxs ?? []) {
@@ -735,7 +852,7 @@ export default function DashboardPage() {
       rows.push({
         key: `proj-${pt.recurring_id}-${pt.date}`,
         description: pt.description,
-        date: pt.date,
+        date: pt.reporting_date ?? pt.date,
         type: pt.type,
         amount: pt.amount,
         amountPrimary: pt.amount_primary ?? null,
@@ -757,6 +874,8 @@ export default function DashboardPage() {
         totalInstallments: null,
         showPendingBadge: false,
         splitSource: projectedSplit,
+        settled_by: undefined,
+        txRef: null,
       })
     }
     rows.sort((a, b) => txSortDesc ? b.date.localeCompare(a.date) : a.date.localeCompare(b.date))
@@ -795,17 +914,21 @@ export default function DashboardPage() {
     'spending-distribution': <SpendingDistributionWidget scope={widgetScope} />,
     'month-result': <MonthResultWidget scope={widgetScope} />,
     upcoming: <UpcomingWidget scope={widgetScope} />,
+    flagged: <FlaggedWidget scope={widgetScope} onOpen={(tx) => { setEditingTx(tx); setDialogOpen(true) }} />,
     'credit-cards': <CreditCardsWidget scope={widgetScope} />,
     assistant: <AssistantWidget />,
     receivables: <InvoiceTotalsWidget direction="receivable" scope={widgetScope} />,
     payables: <InvoiceTotalsWidget direction="payable" scope={widgetScope} />,
     'receivables-aging': <AgingWidget scope={widgetScope} />,
     'invoices-due': <InvoicesDueWidget />,
+    ...Object.fromEntries(
+      (pluginWidgets ?? []).map((entry) => [entry.id, <PluginWidget key={entry.id} entry={entry} scope={widgetScope} />]),
+    ),
     'recurring-revenue': <RecurringRevenueWidget scope={widgetScope} />,
     'overview': (
       // A container, so the indicators below lay out by the widget's width, not the screen's.
       <div className="@container bg-card rounded-xl border border-border shadow-sm px-5 pt-5 pb-4">
-        {/* Available balance in checking/savings accounts */}
+        {/* Available balance in checking/savings/wallet accounts */}
         <div className="pb-4 mb-4 border-b border-border">
           {summaryLoading || accountsUnavailable ? (
             <Skeleton className="h-9 w-40" />
@@ -853,7 +976,7 @@ export default function DashboardPage() {
                       <Link
                         key={acc.id}
                         to={`/accounts/${acc.id}`}
-                        className="group inline-flex items-center gap-1 text-[11px] pl-1 pr-2 py-0.5 rounded-full border border-border bg-background transition-transform duration-150 ease-out hover:scale-105 hover:border-foreground/25 focus:outline-none focus-visible:ring-ring/30 focus-visible:ring-[2px]"
+                        className="group inline-flex items-center gap-1 text-[11px] ps-1 pe-2 py-0.5 rounded-full border border-border bg-background transition-transform duration-150 ease-out hover:scale-105 hover:border-foreground/25 focus:outline-none focus-visible:ring-ring/30 focus-visible:ring-[2px]"
                       >
                         {/* The bank mark is what the eye actually sorts on in a
                             row of chips; the name is the confirmation. Falls
@@ -901,12 +1024,16 @@ export default function DashboardPage() {
           {/* Income */}
           <button
             type="button"
-            className="min-w-0 text-left cursor-pointer hover:opacity-70 transition-opacity"
+            className="min-w-0 text-start cursor-pointer hover:opacity-70 transition-opacity"
             onClick={() => setDrillDown({
               title: t('dashboard.drillDownIncome', { month: monthLabelStr }),
               type: 'credit',
               from: monthStart,
               to: monthEnd,
+              // The card counts only the user's share of a split; the
+              // drill-down drops that while a collection scopes the view.
+              ownShare: true,
+              ownShareCredits: true,
             })}
           >
             <p className="text-xs font-medium text-muted-foreground mb-1 min-h-[16px] flex items-center">{t('dashboard.monthlyIncome')}</p>
@@ -915,7 +1042,7 @@ export default function DashboardPage() {
             ) : (
               <>
                 <p className="text-xl font-bold tabular-nums text-emerald-600">
-                  +{mask(formatCurrency(income, primaryCurrency, locale))}
+                  {mask(ltrAmount(`+${formatCurrency(income, primaryCurrency, locale)}`))}
                 </p>
                 {Math.abs(projectedIncome - income) >= 0.01 && (
                   <p className="text-xs text-muted-foreground tabular-nums mt-1">
@@ -929,12 +1056,13 @@ export default function DashboardPage() {
           {/* Expenses */}
           <button
             type="button"
-            className="relative min-w-0 text-left cursor-pointer hover:opacity-70 transition-opacity before:content-[''] before:hidden @xl:before:block before:absolute before:-left-2.5 before:top-1.5 before:bottom-1.5 before:w-px before:bg-border"
+            className="relative min-w-0 text-start cursor-pointer hover:opacity-70 transition-opacity before:content-[''] before:hidden @xl:before:block before:absolute before:-start-2.5 before:top-1.5 before:bottom-1.5 before:w-px before:bg-border"
             onClick={() => setDrillDown({
               title: t('dashboard.drillDownExpenses', { month: monthLabelStr }),
               type: 'debit',
               from: monthStart,
               to: monthEnd,
+              ownShare: true,
             })}
           >
             <p className="text-xs font-medium text-muted-foreground mb-1 min-h-[16px] flex items-center">{t('dashboard.monthlyExpenses')}</p>
@@ -943,7 +1071,7 @@ export default function DashboardPage() {
             ) : (
               <>
                 <p className="text-xl font-bold tabular-nums text-rose-500">
-                  -{mask(formatCurrency(expenses, primaryCurrency, locale))}
+                  {mask(ltrAmount(`-${formatCurrency(expenses, primaryCurrency, locale)}`))}
                 </p>
                 {Math.abs(projectedExpenses - expenses) >= 0.01 && (
                   <p className="text-xs text-muted-foreground tabular-nums mt-1">
@@ -955,7 +1083,7 @@ export default function DashboardPage() {
           </button>
 
           {/* Net worth */}
-          <div className="relative min-w-0 before:content-[''] before:hidden @xl:before:block before:absolute before:-left-2.5 before:top-1.5 before:bottom-1.5 before:w-px before:bg-border">
+          <div className="relative min-w-0 before:content-[''] before:hidden @xl:before:block before:absolute before:-start-2.5 before:top-1.5 before:bottom-1.5 before:w-px before:bg-border">
             <p className="text-xs font-medium text-muted-foreground mb-1 min-h-[16px] flex items-center gap-1">
               {t('dashboard.netWorth')}
               <Tooltip>
@@ -971,9 +1099,15 @@ export default function DashboardPage() {
                   <p>{t('dashboard.netWorthTooltip')}</p>
                   <div className="mt-1.5 pt-1.5 border-t border-background/20 space-y-0.5">
                     <div className="flex justify-between gap-3">
-                      <span>{t('dashboard.availableBalance')}</span>
-                      <span>{mask(formatCurrency(nonCardAccountsBalance, primaryCurrency, locale))}</span>
+                      <span>{t('dashboard.cashBalance')}</span>
+                      <span>{mask(formatCurrency(netWorthCashBalance, primaryCurrency, locale))}</span>
                     </div>
+                    {Math.abs(investmentAccountsValue) >= 0.01 && (
+                      <div className="flex justify-between gap-3">
+                        <span>{t('dashboard.investmentAccounts')}</span>
+                        <span>{mask(formatCurrency(investmentAccountsValue, primaryCurrency, locale))}</span>
+                      </div>
+                    )}
                     {assetsValue > 0 && (
                       <div className="flex justify-between gap-3">
                         <span>{t('dashboard.assetsValue')}</span>
@@ -1024,7 +1158,7 @@ export default function DashboardPage() {
           </div>
 
           {/* Savings rate */}
-          <div className="relative min-w-0 before:content-[''] before:hidden @xl:before:block before:absolute before:-left-2.5 before:top-1.5 before:bottom-1.5 before:w-px before:bg-border">
+          <div className="relative min-w-0 before:content-[''] before:hidden @xl:before:block before:absolute before:-start-2.5 before:top-1.5 before:bottom-1.5 before:w-px before:bg-border">
             <p className="text-xs font-medium text-muted-foreground mb-1 min-h-[16px] flex items-center">{t('dashboard.savingsRate')}</p>
             {summaryLoading ? (
               <Skeleton className="h-6 w-16" />
@@ -1056,6 +1190,10 @@ export default function DashboardPage() {
             onClick={() => setDrillDown({
               title: t('dashboard.drillDownUncategorized'),
               uncategorized: true,
+              // The counter above is this workspace's rows: a share of an
+              // expense from another workspace cannot be categorized from
+              // here, so it would sit in the queue forever (#469).
+              workspaceOnly: true,
             })}
           >
             <div className="flex w-full min-w-0 items-center gap-2.5 sm:w-auto">
@@ -1074,7 +1212,7 @@ export default function DashboardPage() {
               </span>
             </div>
             <span className="shrink-0 text-sm font-semibold text-amber-600 dark:text-amber-400 hover:underline">
-              {t('dashboard.categorizeNow')} &rarr;
+              {t('dashboard.categorizeNow')} <span aria-hidden="true" className="rtl-mirror">&rarr;</span>
             </span>
           </button>
         ) : (
@@ -1219,10 +1357,10 @@ export default function DashboardPage() {
                 </p>
               </div>
               {!balanceHistoryLoading && lastCurrentPoint && (
-                <div className="text-right">
+                <div className="text-end">
                   <p className="text-[10px] font-medium text-muted-foreground uppercase tracking-wide">{t('dashboard.balancePeriodVariation')}</p>
                   <span className={`text-lg font-bold tabular-nums ${monthVariation >= 0 ? 'text-emerald-600' : 'text-rose-500'}`}>
-                    {mask(`${monthVariation > 0 ? '+' : ''}${formatCurrency(monthVariation, userCurrency, locale)}`)}
+                    {mask(ltrAmount(`${monthVariation > 0 ? '+' : ''}${formatCurrency(monthVariation, userCurrency, locale)}`))}
                   </span>
                 </div>
               )}
@@ -1431,7 +1569,7 @@ export default function DashboardPage() {
           <div className="px-5 py-4 border-b border-border flex items-center justify-between">
             <p className="text-sm font-semibold text-foreground">{t('goals.dashboardTitle')}</p>
             <Link to="/goals" className="text-xs font-medium text-primary hover:underline">
-              {t('goals.viewAll')} &rarr;
+              {t('goals.viewAll')} <span aria-hidden="true" className="rtl-mirror">&rarr;</span>
             </Link>
           </div>
           <div className="divide-y divide-border">
@@ -1451,15 +1589,9 @@ export default function DashboardPage() {
                 achieved: { cls: 'text-emerald-600', key: 'goals.onTrackAchieved' },
               }
               const otc = goal.on_track ? onTrackConfig[goal.on_track] : null
-              const GoalIcon = (goal.icon && ICON_MAP[goal.icon]) || Target
               return (
                 <div key={goal.id} className="px-5 py-3 flex items-center gap-4">
-                  <div
-                    className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 text-white"
-                    style={{ backgroundColor: goal.color ?? '#6B7280' }}
-                  >
-                    <GoalIcon size={14} />
-                  </div>
+                  <CategoryIcon icon={goal.icon} color={goal.color} size="md" />
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center justify-between gap-2 mb-1">
                       <span className="text-sm font-medium text-foreground truncate">{goal.name}</span>
@@ -1552,7 +1684,7 @@ export default function DashboardPage() {
                     {pagedRows.map((row) => (
                       <div
                         key={row.key}
-                        className={`flex min-w-0 items-center gap-3 pl-3 pr-3 py-3 border-b border-border last:border-0 bg-card ${row.isProjected ? '' : 'cursor-pointer active:bg-muted/60'
+                        className={`flex items-center gap-3 ps-3 pe-3 py-3 border-b border-border last:border-0 bg-card ${row.isProjected ? '' : 'cursor-pointer active:bg-muted/60'
                           }`}
                         onClick={() => {
                           if (row.isProjected) return
@@ -1574,7 +1706,7 @@ export default function DashboardPage() {
                         {/* Content */}
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5">
-                            <p className="text-sm font-semibold text-foreground truncate leading-tight">{row.description}</p>
+                            <p className="min-w-0 text-sm font-semibold text-foreground truncate leading-tight">{row.description}</p>
                             {row.splitSource && <CategorySplitBadge tx={row.splitSource} compact className="shrink-0 text-[9px] px-1" />}
                             {row.groupId && (
                               <span className="inline-flex items-center text-[9px] font-semibold uppercase tracking-wide text-violet-700 bg-violet-50 border border-violet-200 dark:bg-violet-950/40 dark:text-violet-300 dark:border-violet-900 px-1 py-0.5 rounded-full shrink-0">
@@ -1583,6 +1715,7 @@ export default function DashboardPage() {
                                   : row.groupName ?? t('splitGroups.sharedShortBadge')}
                               </span>
                             )}
+                            <PaybackBadge tx={row} />
                             {row.isProjected && (
                               <ProjectedTransactionBadge />
                             )}
@@ -1619,12 +1752,13 @@ export default function DashboardPage() {
                           {!row.accountId && (
                             <p className="text-xs text-muted-foreground mt-0.5">{formatDate(row.date, dateLocale)}</p>
                           )}
+                          {row.txRef && <ReportingDateBadge tx={row.txRef} locale={dateLocale} />}
                         </div>
 
                         {/* Amount */}
-                        <div className="shrink-0 text-right">
+                        <div className="shrink-0 text-end">
                           <span className={`text-sm font-bold tabular-nums ${row.isIgnored ? 'text-gray-500' : row.type === 'credit' ? 'text-emerald-600' : 'text-rose-500'}`}>
-                            {mask(`${row.isIgnored ? ' ' : row.type === 'credit' ? '+' : '\u2212'}${formatCurrency(Math.abs(row.amount), row.currency, locale)}`)}
+                            {mask(ltrAmount(`${row.isIgnored ? ' ' : row.type === 'credit' ? '+' : '\u2212'}${formatCurrency(Math.abs(row.amount), row.currency, locale)}`))}
                           </span>
                           {row.isShared && row.parentTotal != null && (
                             <div className="text-[10px] text-muted-foreground tabular-nums mt-0.5">
@@ -1653,10 +1787,10 @@ export default function DashboardPage() {
                   <Table>
                     <TableHeader>
                       <TableRow className="border-b border-border hover:bg-transparent">
-                        <TableHead className="pl-5 text-xs font-medium text-muted-foreground hidden sm:table-cell">{t('transactions.date')}</TableHead>
+                        <TableHead className="ps-5 text-xs font-medium text-muted-foreground hidden sm:table-cell">{t('transactions.date')}</TableHead>
                         <TableHead className="text-xs font-medium text-muted-foreground">{t('transactions.description')}</TableHead>
                         <TableHead className="text-xs font-medium text-muted-foreground hidden sm:table-cell">{t('transactions.account')}</TableHead>
-                        <TableHead className="pr-5 text-right text-xs font-medium text-muted-foreground">{t('transactions.amount')}</TableHead>
+                        <TableHead className="pe-5 text-end text-xs font-medium text-muted-foreground">{t('transactions.amount')}</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -1681,17 +1815,18 @@ export default function DashboardPage() {
                             if (tx) { setEditingTx(tx); setDialogOpen(true) }
                           }}
                         >
-                          <TableCell className="py-2.5 pl-5 text-sm text-muted-foreground tabular-nums whitespace-nowrap hidden sm:table-cell">
+                          <TableCell className="py-2.5 ps-5 text-sm text-muted-foreground tabular-nums whitespace-nowrap hidden sm:table-cell">
                             {formatDate(row.date, dateLocale)}
                           </TableCell>
-                          <TableCell className="py-2.5 pl-5 sm:pl-0">
+                          {/* w-full max-w-0: the cell takes the free width and lets the description truncate in it */}
+                          <TableCell className="py-2.5 ps-5 sm:ps-0 w-full max-w-0">
                             <div className="flex items-center gap-3">
                               {row.splitSource
                                 ? <TransactionCategoryIcon tx={row.splitSource} size="lg" />
                                 : <CategoryIcon icon={row.categoryIcon} color={row.categoryColor} size="lg" />}
                               <div className="min-w-0">
                                 <div className="flex items-center gap-2">
-                                  <p className="text-sm font-semibold text-foreground truncate">{row.description}</p>
+                                  <p className="min-w-0 text-sm font-semibold text-foreground truncate">{row.description}</p>
                                   {row.splitSource && <CategorySplitBadge tx={row.splitSource} className="shrink-0" />}
                                   {row.groupId && (
                                     <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-violet-100 text-violet-700 dark:bg-violet-950/40 dark:text-violet-300 shrink-0 uppercase tracking-wide">
@@ -1700,6 +1835,7 @@ export default function DashboardPage() {
                                         : row.groupName ?? t('splitGroups.sharedShortBadge')}
                                     </span>
                                   )}
+                                  <PaybackBadge tx={row} />
                                   {row.isProjected && (
                                     <ProjectedTransactionBadge />
                                   )}
@@ -1717,7 +1853,7 @@ export default function DashboardPage() {
                                     </span>
                                   )}
                                   {row.isIgnored && (
-                                    <span className="ml-2 inline-flex items-center gap-1 text-xs text-gray-600 font-normal bg-gray-100 border border-gray-200 rounded px-1.5 py-0.5">
+                                    <span className="ms-2 inline-flex items-center gap-1 text-xs text-gray-600 font-normal bg-gray-100 border border-gray-200 rounded px-1.5 py-0.5">
                                       <EyeClosed className="h-3 w-3" />
                                       {t('transactions.ignored')}
                                       <span title={t('transactions.ignoreTransferHint')}><HelpCircle className="h-3 w-3 text-blue-400" /></span>
@@ -1727,6 +1863,7 @@ export default function DashboardPage() {
                                     <Paperclip size={12} className="text-muted-foreground shrink-0" />
                                   )}
                                 </div>
+                                {row.txRef && <ReportingDateBadge tx={row.txRef} locale={dateLocale} />}
                                 <p className="text-xs text-muted-foreground sm:hidden">{formatDate(row.date, dateLocale)}</p>
                               </div>
                             </div>
@@ -1745,9 +1882,9 @@ export default function DashboardPage() {
                               )
                             })()}
                           </TableCell>
-                          <TableCell className="py-2.5 pr-5 text-right">
+                          <TableCell className="py-2.5 pe-5 text-end">
                             <span className={`text-sm font-semibold tabular-nums ${row.isIgnored ? 'text-gray-500' : row.type === 'credit' ? 'text-emerald-600' : 'text-rose-500'}`}>
-                              {mask(`${row.isIgnored ? ' ' : row.type === 'credit' ? '+' : '-'}${formatCurrency(Math.abs(row.amount), row.currency, locale)}`)}
+                              {mask(ltrAmount(`${row.isIgnored ? ' ' : row.type === 'credit' ? '+' : '-'}${formatCurrency(Math.abs(row.amount), row.currency, locale)}`))}
                             </span>
                             {row.isShared && row.parentTotal != null && (
                               <span className="block text-[10px] text-muted-foreground tabular-nums">
@@ -1920,16 +2057,16 @@ export default function DashboardPage() {
           <div className="flex flex-wrap items-center gap-2">
             {dashboardLayout.isCustom && (
               <Button variant="ghost" size="sm" onClick={dashboardLayout.reset}>
-                <RotateCcw size={14} className="mr-1" />
+                <RotateCcw size={14} className="me-1" />
                 {t('library.restoreDefault')}
               </Button>
             )}
             <Button variant="outline" size="sm" onClick={() => openLibrary('widgets')}>
-              <Plus size={14} className="mr-1" />
+              <Plus size={14} className="me-1" />
               {t('library.addWidget')}
             </Button>
             <Button size="sm" onClick={() => setEditing(false)}>
-              <Check size={14} className="mr-1" />
+              <Check size={14} className="me-1" />
               {t('library.done')}
             </Button>
           </div>
@@ -1969,40 +2106,44 @@ export default function DashboardPage() {
               // they open from (e.g. "Categorize now").
               account_ids:
                 drillDown.account_ids ?? acctIds,
+              // Scoped cards count full amounts, so the share flags follow
+              // the scope in effect now, even if the collection changed
+              // while the panel was open.
+              ownShare: drillDown.ownShare && !(drillDown.account_ids ?? acctIds),
+              ownShareCredits: drillDown.ownShareCredits && !(drillDown.account_ids ?? acctIds),
             }
             : null
         }
-        onClose={() => setDrillDown(null)}
-        onTransactionClick={(tx) => { setEditingTx(tx); setDialogOpen(true) }}
+        onClose={() => { openRequest.current++; setDrillDown(null) }}
+        onTransactionClick={openFromDrillDown}
+        quickCategorize={canWrite ? {
+          categories: categoriesList ?? [],
+          groups: categoryGroupsList ?? [],
+          onCategorize: (tx, categoryId) =>
+            quickCategorizeMutation.mutateAsync({ id: tx.id, categoryId }),
+        } : undefined}
       />
 
       <TransactionDialog
         open={dialogOpen}
-        onClose={() => { setDialogOpen(false); setEditingTx(null) }}
+        onClose={closeEditDialog}
         transaction={editingTx}
+        hasNext={!!editingTx && !!nextInQueue(editingTx.id)}
         categories={categoriesList ?? []}
         categoryGroups={categoryGroupsList ?? []}
-        accounts={(accountsList ?? []).map((a) => ({
-          id: a.id,
-          name: getAccountName(a),
-          display_name: a.display_name,
-          type: a.type,
-          currency: a.currency,
-          secured_asset_id: a.secured_asset_id,
-        }))}
-        onSave={(data) => {
-          if (editingTx) updateMutation.mutate({ id: editingTx.id, ...data })
+        accounts={accountsList ?? []}
+        onSave={(data, _recurring, _installment, _files, action) => {
+          if (editingTx) updateMutation.mutate({ id: editingTx.id, ...data, action })
         }}
         onDelete={() => {
           if (editingTx) deleteMutation.mutate(editingTx.id)
         }}
         onUnlinkTransfer={(pairId) => unlinkTransferMutation.mutate(pairId)}
         onCreateRule={(tx) => {
-          setDialogOpen(false)
-          setEditingTx(null)
+          closeEditDialog()
           handleCreateRuleFromTransaction(tx)
         }}
-        loading={updateMutation.isPending || deleteMutation.isPending || unlinkTransferMutation.isPending}
+        loading={updateMutation.isPending || loadingNext || deleteMutation.isPending || unlinkTransferMutation.isPending}
         error={updateMutation.error ? extractApiError(updateMutation.error) : deleteMutation.error ? extractApiError(deleteMutation.error) : null}
         isSynced={editingTx?.source === 'sync'}
       />

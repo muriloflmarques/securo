@@ -39,6 +39,7 @@ from app.agents.providers.base import (
     LLMUnavailableError,
     Role,
     ToolCall,
+    parse_tool_arguments,
 )
 from app.agents.providers.registry import build_provider
 from app.agents.services import agent_service, context_service, conversation_service, usage_service
@@ -94,6 +95,27 @@ def _model_for(agent: Agent) -> str:
     return os.getenv("AGENTS_DEFAULT_MODEL", "")
 
 
+async def _connection_for(session, agent: Agent):
+    """The user-managed connection the agent runs on, or None for the instance's own."""
+    from app.agents.services import connection_service  # local import: cycle safety
+
+    conn = None
+    if agent.connection_id:
+        conn = await connection_service.get_connection(session, agent.connection_id, agent.user_id)
+    if conn is None:
+        conn = await connection_service.get_default_connection(session, agent.user_id)
+    return conn
+
+
+async def uses_instance_connection(session, agent: Agent) -> bool:
+    """Whether the instance's own LLM settings would answer this agent.
+
+    The same resolution as `_provider_and_model_for`: an agent whose creator
+    set a connection, or has a default one, runs on that account's own key.
+    """
+    return await _connection_for(session, agent) is None
+
+
 async def _provider_and_model_for(session, agent: Agent):
     """Resolve (provider, model) using this priority:
         1. agent.connection_id        — explicit user-managed connection
@@ -104,12 +126,7 @@ async def _provider_and_model_for(session, agent: Agent):
     """
     from app.agents.services import connection_service  # local import: cycle safety
 
-    conn = None
-    if agent.connection_id:
-        conn = await connection_service.get_connection(session, agent.connection_id, agent.user_id)
-    if conn is None:
-        conn = await connection_service.get_default_connection(session, agent.user_id)
-
+    conn = await _connection_for(session, agent)
     if conn is not None:
         provider = connection_service.build_provider_for_connection(conn)
         model = agent.model or conn.default_model or os.getenv("AGENTS_DEFAULT_MODEL", "")
@@ -337,10 +354,13 @@ class AgentExecutor:
         user_message: str,
         channel: str = "web",
         page_context: Optional[dict[str, Any]] = None,
+        instance_llm: bool = False,
     ) -> AsyncIterator[ExecutorEvent]:
-        # 1. Persist the user message first so it survives crashes.
-        await conversation_service.append_message(
-            session, conversation_id=conversation_id, role="user", content=user_message
+        # 1. Persist the user message first so it survives crashes. It counts
+        #    toward the monthly assistant limit only once the instance's own
+        #    model has answered it (ADR 0053), so it is stored uncounted here.
+        user_msg = await conversation_service.append_message(
+            session, conversation_id=conversation_id, role="user", content=user_message,
         )
         await conversation_service.update_title_if_empty(session, conversation_id, user_message)
 
@@ -427,14 +447,35 @@ class AgentExecutor:
         except Exception:
             logger.exception("MCP discovery failed; running without tools")
             handles = []
-        allowed = await agent_service.allowed_tool_pairs(session, agent.id)
+        discovered = self.mcp.complete_pairs(handles)
+        if discovered is not None:
+            await agent_service.initialize_tools(session, agent, discovered)
+        if agent.tools_initialized:
+            allowed = await agent_service.allowed_tool_pairs(session, agent.id)
+        else:
+            # Agent from before explicit tool lists, and a server is down:
+            # run with what was found, as before, without recording a
+            # partial list as the agent's whole list.
+            allowed = {(h.server, h.name) for h in handles}
         tool_defs = self.mcp.to_provider_tools(handles, allowed=allowed)
+        callable_names = {t.name for t in tool_defs}
 
         # Resolve provider+model once per request. Monkey-patched in tests
         # via _provider_for; production prefers _provider_and_model_for.
         try:
             provider, model = await _provider_and_model_for(session, agent)
         except Exception:  # noqa: BLE001
+            if not instance_llm:
+                # The account's own connection is broken. Falling back would
+                # have the instance's model answer, uncounted (ADR 0053).
+                logger.exception("the agent's own LLM connection could not be built")
+                yield ExecutorEvent(
+                    type="error",
+                    error_code="config",
+                    error_message="The agent's LLM connection could not be used. Check its settings.",
+                )
+                yield ExecutorEvent(type="done", finish_reason="error")
+                return
             logger.exception("provider resolution failed; falling back to legacy path")
             provider = _provider_for(agent)
             model = _model_for(agent)
@@ -488,17 +529,22 @@ class AgentExecutor:
                 yield ExecutorEvent(type="done", finish_reason="error")
                 return
 
+            if instance_llm and iteration == 0 and (
+                text_buf or open_calls or usage_input or usage_output
+            ):
+                # The instance's model answered: the message counts, committed
+                # with the assistant turn below. An empty answer (the
+                # empty_response case further down) spends nothing.
+                user_msg.instance_llm = True
+
             assistant_text = "".join(text_buf)
             assembled_calls: list[ToolCall] = []
             for tc in open_calls.values():
-                import json
-                try:
-                    args = json.loads(tc["args_buf"]) if tc["args_buf"] else {}
-                except json.JSONDecodeError:
-                    args = {"_raw": tc["args_buf"]}
+                args, invalid = parse_tool_arguments(tc["args_buf"])
                 assembled_calls.append(ToolCall(
                     id=tc["id"], name=tc["name"], arguments=args,
                     thought_signature=tc.get("thought_signature"),
+                    invalid_arguments=invalid,
                 ))
 
             # Persist assistant turn.
@@ -562,7 +608,11 @@ class AgentExecutor:
                 yield ev
 
             results = await asyncio.gather(*[
-                _safe_call_tool(self.mcp, c, user_id=user_id, workspace_id=workspace_id, conversation_id=conversation_id, agent_id=agent.id)
+                _safe_call_tool(
+                    self.mcp, c, callable_names,
+                    user_id=user_id, workspace_id=workspace_id,
+                    conversation_id=conversation_id, agent_id=agent.id,
+                )
                 for c in assembled_calls
             ])
             for c, res in zip(assembled_calls, results):
@@ -629,9 +679,23 @@ async def _process_chunk(chunk: ChatChunk, text_buf: list[str], open_calls: dict
         open_calls[chunk.tool_call_id]["thought_signature"] = chunk.thought_signature
 
 
+def _resolve_callable(name: str, callable_names: set[str]) -> Optional[str]:
+    """Map the model's tool name to one of the tools announced this turn.
+
+    Models sometimes drop the `<server>__` prefix; a bare name resolves
+    only when exactly one announced tool has it. Anything else (a tool
+    the agent may not use, or one that was never announced) is None.
+    """
+    if name in callable_names:
+        return name
+    matches = [n for n in callable_names if n.split("__", 1)[-1] == name]
+    return matches[0] if len(matches) == 1 else None
+
+
 async def _safe_call_tool(
     mcp: MCPRegistry,
     call: ToolCall,
+    callable_names: set[str],
     *,
     user_id: uuid.UUID,
     workspace_id: Optional[uuid.UUID] = None,
@@ -639,9 +703,31 @@ async def _safe_call_tool(
     agent_id: Optional[uuid.UUID] = None,
 ) -> dict[str, Any]:
     started = time.time()
+    wire_name = _resolve_callable(call.name, callable_names)
+    if wire_name is None:
+        logger.warning("agent %s asked for tool %r, which it may not use", agent_id, call.name)
+        return {
+            "ok": False,
+            "data": None,
+            "text": f"Tool {call.name!r} is not available to this agent.",
+            "elapsed_ms": 0,
+        }
+    if call.invalid_arguments is not None:
+        # Running the tool with a guess (or the raw text under a made-up
+        # key) only fails inside the tool; tell the model what was wrong.
+        logger.warning("agent %s sent arguments for %r that are not a JSON object", agent_id, call.name)
+        return {
+            "ok": False,
+            "data": None,
+            "text": (
+                f"Tool {call.name!r} was not called: its arguments must be one JSON object, "
+                f"got {call.invalid_arguments[:200]!r}. Call it again with valid arguments."
+            ),
+            "elapsed_ms": 0,
+        }
     try:
         return await mcp.call(
-            wire_name=call.name,
+            wire_name=wire_name,
             arguments=call.arguments,
             user_id=user_id,
             workspace_id=workspace_id,

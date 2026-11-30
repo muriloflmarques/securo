@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pyotp
@@ -45,7 +45,7 @@ def _override_redis_with_store(_mock_redis):
 
     with patch("app.core.redis.get_redis", _fake), \
          patch("app.core.rate_limit.get_redis", _fake), \
-         patch("app.api.custom_auth.get_redis", _fake), \
+         patch("app.services.session_service.get_redis", _fake), \
          patch("app.api.two_factor.get_redis", _fake):
         yield mock
 
@@ -153,19 +153,17 @@ async def test_enable_2fa_invalid_code(client: AsyncClient, auth_headers: dict, 
 
 def test_verify_totp_allows_adjacent_time_windows():
     secret = pyotp.random_base32()
-    fixed_time = datetime(2026, 7, 19, 12, 0)
+    fixed_time = datetime(2026, 7, 19, 12, 0, tzinfo=timezone.utc)
     totp = pyotp.TOTP(secret)
     previous_code = totp.at(fixed_time, counter_offset=-1)
     next_code = totp.at(fixed_time, counter_offset=1)
+    distant_code = totp.at(fixed_time, counter_offset=2)
 
-    class FrozenDateTime(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return cls(2026, 7, 19, 12, 0, tzinfo=tz)
-
-    with patch("pyotp.totp.datetime.datetime", FrozenDateTime):
-        assert _verify_totp(secret, previous_code)
-        assert _verify_totp(secret, next_code)
+    # The time is handed to pyotp instead of freezing the clock it reads
+    # internally, which moved from datetime.now() to time.time() in 2.12.
+    assert _verify_totp(secret, previous_code, for_time=fixed_time)
+    assert _verify_totp(secret, next_code, for_time=fixed_time)
+    assert not _verify_totp(secret, distant_code, for_time=fixed_time)
 
 
 async def test_login_with_2fa(client: AsyncClient, test_user_with_2fa):
@@ -290,7 +288,7 @@ async def test_verify_2fa_with_valid_token(client: AsyncClient, test_user_with_2
 
     with patch("app.api.two_factor.get_redis", _fake), \
          patch("app.core.rate_limit.get_redis", _fake), \
-         patch("app.api.custom_auth.get_redis", _fake):
+         patch("app.services.session_service.get_redis", _fake):
         totp = pyotp.TOTP(test_user_with_2fa.totp_secret)
         resp = await client.post(
             "/api/auth/2fa/verify",

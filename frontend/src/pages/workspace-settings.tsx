@@ -10,6 +10,7 @@ import { TimezoneSelect } from '@/components/timezone-select'
 import { useAuth } from '@/contexts/auth-context'
 import { useWorkspace } from '@/contexts/workspace-context'
 import { useLocalAuthEnabled } from '@/hooks/use-local-auth'
+import { MY_QUOTAS_KEY, useQuotaNotice } from '@/hooks/use-quota'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -18,6 +19,7 @@ import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { IconPicker } from '@/components/icon-picker'
 import { PluginsSection } from '@/components/plugins-section'
+import { DocumentAiSettingsSection } from '@/components/document-ai-settings-section'
 import { useFeatureFlags } from '@/hooks/use-feature-flags'
 import { CategoryIcon } from '@/components/category-icon'
 import {
@@ -42,6 +44,7 @@ import {
 } from '@/components/ui/dialog'
 import { AlertTriangle, Archive, Plus, Save, Trash2, Users } from 'lucide-react'
 import { WORKSPACE_KIND_LABEL_KEY } from '@/lib/workspace-kinds'
+import { AccountantExportSection } from '@/components/accountant-export'
 import { SUPPORTED_LANGS } from '@/lib/i18n'
 import { countryFlag } from '@/lib/country-flag'
 import { countryName } from '@/lib/country-name'
@@ -84,8 +87,14 @@ export default function WorkspaceSettingsPage() {
   const { t, i18n } = useTranslation()
   const navigate = useNavigate()
   const localeForFormat = useDateLocale()
-  const { current, canManage, workspaces: allWorkspaces, refresh, switchWorkspace } = useWorkspace()
-  const { pluginsEnabled } = useFeatureFlags()
+  const { current, canManage, canWrite, workspaces: allWorkspaces, refresh, switchWorkspace } = useWorkspace()
+  // Editing the details and inviting are refused while the workspace can't be
+  // written (suspended, or an account being closed). Role changes are refused
+  // only on a suspended workspace: a closing account keeps them, and member
+  // removal and archiving stay open in both, as the server allows them.
+  const canEdit = canManage && canWrite
+  const canChangeRoles = canManage && current?.status !== 'suspended'
+  const { pluginsEnabled, documentAiEnabled } = useFeatureFlags()
   const { user: currentUser, updateUser } = useAuth()
   const queryClient = useQueryClient()
 
@@ -215,6 +224,8 @@ export default function WorkspaceSettingsPage() {
     },
   })
 
+  const quotaNotice = useQuotaNotice()
+
   const inviteMutation = useMutation({
     mutationFn: () => {
       if (!current) throw new Error('No workspace')
@@ -232,8 +243,10 @@ export default function WorkspaceSettingsPage() {
       setInviteRole('editor')
       queryClient.invalidateQueries({ queryKey: ['workspace-members', current?.id] })
       queryClient.invalidateQueries({ queryKey: ['workspace-stats', current?.id] })
+      queryClient.invalidateQueries({ queryKey: MY_QUOTAS_KEY })
     },
     onError: (e: unknown) => {
+      if (quotaNotice.handle(e)) return
       const detail =
         (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
         (e instanceof Error ? e.message : 'Failed')
@@ -251,6 +264,8 @@ export default function WorkspaceSettingsPage() {
       setRemoveTarget(null)
       queryClient.invalidateQueries({ queryKey: ['workspace-members', current?.id] })
       queryClient.invalidateQueries({ queryKey: ['workspace-stats', current?.id] })
+      // The member limit counts seats, so a place may be free now.
+      queryClient.invalidateQueries({ queryKey: MY_QUOTAS_KEY })
     },
     onError: (e: unknown) => {
       const detail =
@@ -291,6 +306,16 @@ export default function WorkspaceSettingsPage() {
   const isManaged = !!current.managed_by_user_id
   const isManagerSelf = isManaged && current.managed_by_user_id === currentUser?.id
   const kindLabelKey = WORKSPACE_KIND_LABEL_KEY[current.kind as WorkspaceKind]
+  // Seats are counted on the creator's limit; only the creator holds that
+  // number here, so only they are stopped before the attempt.
+  const seatLimit = current.created_by_user_id === currentUser?.id
+    ? quotaNotice.quotas?.counters.find((c) => c.counter === 'max_members_per_workspace')
+    : undefined
+  const seats = members.filter((m) => m.user_id !== current.created_by_user_id).length
+  const seatsFull = seatLimit && !membersQuery.isLoading && seats >= seatLimit.maximum
+    ? { counter: seatLimit.counter, current: seats, maximum: seatLimit.maximum }
+    : null
+  const openInvite = () => (seatsFull ? quotaNotice.show(seatsFull, current) : setInviteOpen(true))
 
   return (
     <div className="container max-w-5xl py-8 space-y-6">
@@ -342,14 +367,14 @@ export default function WorkspaceSettingsPage() {
       <section className="space-y-4 rounded-xl border bg-card p-6">
         <div className="flex items-center justify-between">
           <h2 className="text-base font-semibold">{t('workspace.details')}</h2>
-          {canManage && (
+          {canEdit && (
             <Button
               onClick={() => updateMutation.mutate()}
               disabled={updateMutation.isPending}
               className="rounded-lg"
               size="sm"
             >
-              <Save className="mr-2 h-4 w-4" />
+              <Save className="me-2 h-4 w-4" />
               {updateMutation.isPending ? t('common.loading') : t('common.save')}
             </Button>
           )}
@@ -359,7 +384,7 @@ export default function WorkspaceSettingsPage() {
               input (not the label) so the label sits over the name
               field only. */}
           <div className="flex items-end gap-2">
-            {canManage ? (
+            {canEdit ? (
               <>
                 <div className="space-y-1.5">
                   <Label className="text-[13px]">
@@ -407,7 +432,7 @@ export default function WorkspaceSettingsPage() {
                 id="ws-name"
                 value={editName}
                 onChange={(e) => setEditName(e.target.value)}
-                disabled={!canManage}
+                disabled={!canEdit}
                 maxLength={100}
                 className="h-10 rounded-lg w-full"
               />
@@ -423,7 +448,7 @@ export default function WorkspaceSettingsPage() {
               <Select
                 value={editCurrency}
                 onValueChange={setEditCurrency}
-                disabled={!canManage}
+                disabled={!canEdit}
               >
                 <SelectTrigger id="ws-currency" className="h-10 rounded-lg w-full">
                   <SelectValue />
@@ -431,7 +456,7 @@ export default function WorkspaceSettingsPage() {
                 <SelectContent>
                   {(supportedCurrencies ?? [{ code: editCurrency, symbol: editCurrency, name: editCurrency, flag: '' }]).map((c) => (
                     <SelectItem key={c.code} value={c.code}>
-                      <span className="mr-2">{c.flag}</span>
+                      <span className="me-2">{c.flag}</span>
                       {c.name}
                     </SelectItem>
                   ))}
@@ -445,7 +470,7 @@ export default function WorkspaceSettingsPage() {
               <Select
                 value={editLocale || '__none__'}
                 onValueChange={(v) => setEditLocale(v === '__none__' ? '' : v)}
-                disabled={!canManage}
+                disabled={!canEdit}
               >
                 <SelectTrigger id="ws-locale" className="h-10 rounded-lg w-full">
                   <SelectValue />
@@ -465,7 +490,7 @@ export default function WorkspaceSettingsPage() {
               <Select
                 value={editJurisdiction || '__none__'}
                 onValueChange={(v) => setEditJurisdiction(v === '__none__' ? '' : v)}
-                disabled={!canManage}
+                disabled={!canEdit}
               >
                 <SelectTrigger id="ws-jurisdiction" className="h-10 rounded-lg w-full">
                   <SelectValue />
@@ -474,7 +499,7 @@ export default function WorkspaceSettingsPage() {
                   <SelectItem value="__none__">—</SelectItem>
                   {sortedJurisdictions.map((code) => (
                     <SelectItem key={code} value={code}>
-                      <span className="mr-2">{countryFlag(code)}</span>
+                      <span className="me-2">{countryFlag(code)}</span>
                       {countryName(code, i18n.language)}
                     </SelectItem>
                   ))}
@@ -498,7 +523,7 @@ export default function WorkspaceSettingsPage() {
                 onChange={setEditTimezone}
                 options={timezoneOptions?.available ?? (editTimezone ? [editTimezone] : [])}
                 emptyOption={t('workspace.timezoneDefault', { zone: timezoneOptions?.default ?? 'UTC' })}
-                disabled={!canManage}
+                disabled={!canEdit}
               />
               <p className="text-[11px] text-muted-foreground leading-relaxed">
                 {t('workspace.timezoneHint')}
@@ -518,9 +543,9 @@ export default function WorkspaceSettingsPage() {
               {members.length}
             </Badge>
           </div>
-          {canManage && (
-            <Button onClick={() => setInviteOpen(true)} size="sm" className="rounded-lg">
-              <Plus className="mr-2 h-4 w-4" />
+          {canEdit && (
+            <Button onClick={openInvite} size="sm" className="rounded-lg">
+              <Plus className="me-2 h-4 w-4" />
               {t('workspace.addMember')}
             </Button>
           )}
@@ -530,7 +555,7 @@ export default function WorkspaceSettingsPage() {
           <Skeleton className="h-16 w-full" />
         ) : members.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            {t('workspace.noMembers')} {canManage && t('workspace.noMembersHint')}
+            {t('workspace.noMembers')} {canEdit && t('workspace.noMembersHint')}
           </p>
         ) : (
           <ul className="divide-y rounded-lg border">
@@ -550,7 +575,7 @@ export default function WorkspaceSettingsPage() {
                     <p className="text-sm font-medium truncate">
                       {m.display_name || m.email}
                       {isMe && (
-                        <span className="ml-2 text-xs text-muted-foreground">
+                        <span className="ms-2 text-xs text-muted-foreground">
                           ({t('workspace.you')})
                         </span>
                       )}
@@ -559,7 +584,7 @@ export default function WorkspaceSettingsPage() {
                       <p className="text-xs text-muted-foreground truncate">{m.email}</p>
                     )}
                   </div>
-                  {canManage && !isMe ? (
+                  {canChangeRoles && !isMe ? (
                     <select
                       value={m.role}
                       onChange={(e) =>
@@ -599,7 +624,14 @@ export default function WorkspaceSettingsPage() {
         )}
       </section>
 
+      {/* Accountant export: the business workspace's books, for the period
+          the user picks. Any member may export; the server refuses other
+          workspace kinds. */}
+      {current.kind === 'business' && <AccountantExportSection />}
+
       {pluginsEnabled && <PluginsSection />}
+
+      {documentAiEnabled && canManage && <DocumentAiSettingsSection />}
 
       {/* Danger zone — owners only */}
       {canManage && (
@@ -630,7 +662,7 @@ export default function WorkspaceSettingsPage() {
               className="rounded-lg text-destructive hover:bg-destructive/10 hover:text-destructive"
               onClick={() => setArchiveOpen(true)}
             >
-              <Archive className="mr-2 h-4 w-4" />
+              <Archive className="me-2 h-4 w-4" />
               {t('workspace.archive', 'Arquivar')}
             </Button>
           </div>
@@ -781,7 +813,7 @@ export default function WorkspaceSettingsPage() {
               disabled={archiveMutation.isPending}
               className="rounded-lg"
             >
-              <Archive className="mr-2 h-4 w-4" />
+              <Archive className="me-2 h-4 w-4" />
               {archiveMutation.isPending ? t('common.loading') : t('workspace.archive', 'Arquivar')}
             </Button>
           </DialogFooter>

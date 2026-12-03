@@ -19,8 +19,7 @@
     "members": "メンバー",
     "addMember": "メンバーを追加",
     "addMemberTitle": "メンバーを追加",
-    "addMemberDescription": "メールアドレスで既存ユーザーを招待するか、パスワードを指定して新規アカウントを作成します。",
-    "addMemberDescriptionExistingOnly": "メールアドレスで既存ユーザーを招待します。",
+    "addMemberDescription": "この招待はこのアドレス専用です。相手が承諾すると参加します。",
     "role": "役割",
     "roleOwner": "オーナー",
     "roleEditor": "編集者",
@@ -30,8 +29,6 @@
     "roleEditorHint": "すべての財務データの読み書きが可能です",
     "roleViewerHint": "読み取り専用アクセス",
     "roleManagerHint": "実質的なオーナー権限を持つ外部管理者",
-    "passwordForNewUsers": "パスワード(新規ユーザーのみ)",
-    "passwordHint": "未登録のメールアドレスの場合、このパスワードでアカウントが作成されます。本人はログイン後に変更できます。",
     "you": "あなた",
     "remove": "メンバーを削除",
     "removeConfirmTitle": "メンバーを削除",
@@ -42,7 +39,6 @@
     "youManageThis": "あなたがこのワークスペースを管理しています",
     "saveSuccess": "ワークスペースを更新しました",
     "saveError": "ワークスペースを更新できませんでした",
-    "addSuccess": "メンバーを追加しました",
     "removeSuccess": "メンバーを削除しました",
     "roleUpdated": "役割を更新しました",
     "switcherTitle": "ワークスペースを切り替え",
@@ -61,7 +57,17 @@
     "archiveHint": "ワークスペースは一覧と切り替えメニューから非表示になります。データは保持されます。",
     "archiveSuccess": "ワークスペースをアーカイブしました",
     "archiveConfirmTitle": "ワークスペースをアーカイブしますか?",
-    "archiveConfirmDescription": "ワークスペース「{{name}}」が一覧から削除されます。データは保持され、管理者が後から復元できます。"
+    "archiveConfirmDescription": "ワークスペース「{{name}}」が一覧から削除されます。データは保持され、管理者が後から復元できます。",
+    "sendInvitation": "招待を送信",
+    "invitationSent": "{{email}} に招待を送信しました",
+    "invitationLinkHint": "このサーバーはメールを送信できません。このリンクをご自身で {{email}} に送ってください。1回だけ使え、7日後に期限切れになります。",
+    "invitationLink": "招待リンク",
+    "copyInvitationLink": "リンクをコピー",
+    "invitationLinkCopied": "リンクをコピーしました",
+    "pendingInvitations": "保留中の招待",
+    "invitationExpires": "{{date}} に期限切れ",
+    "revokeInvitation": "招待を取り消す",
+    "invitationRevoked": "招待を取り消しました"
   },
   "app": {
     "name": "Securo",
@@ -131,7 +137,9 @@
     "groupAgents": "AI",
     "agents": "エージェント",
     "aiAgents": "AIエージェント",
+    "assistant": "アシスタント",
     "documentation": "ドキュメント",
+    "mySubscription": "サブスクリプション",
     "collapseSidebar": "サイドバーを折りたたむ",
     "expandSidebar": "サイドバーを展開する"
   },
@@ -1264,7 +1272,12 @@
     "suggestionBadge": "要確認",
     "suggestionBadgeTooltip": "これが何かを消し込む可能性があります。キューを開いて回答してください。",
     "clearGroupFilter": "グループフィルターを解除",
-    "attachmentNoPreview": "このファイルはプレビューできません。ダウンロードして開いてください。"
+    "attachmentNoPreview": "このファイルはプレビューできません。ダウンロードして開いてください。",
+    "reimbursementFilter": "精算",
+    "reimbursementLinked": "精算に紐付け済み",
+    "reimbursementAnchor": "精算あり",
+    "reimbursementCounterpart": "精算にあたる",
+    "reimbursementUnlinked": "未紐付け"
   },
   "accounts": {
     "title": "口座",
@@ -1549,7 +1562,9 @@
     "syncAssetsHint": "無効にすると、この接続は口座と取引を同期しますが、プロバイダーの投資保有はそのままにします。",
     "initialSyncSettings": "同期オプション",
     "initialSyncSettingsDesc": "コネクタを開く前にSecuroがインポートする内容を選択してください。",
-    "continueToConnector": "コネクタへ進む"
+    "continueToConnector": "コネクタへ進む",
+    "providerFailed": "銀行プロバイダーがリクエストを完了できませんでした。しばらくしてからもう一度お試しください。",
+    "syncFailed": "同期に失敗しました。しばらくしてからもう一度お試しください。"
   },
   "settings": {
     "rules": "ルール",
@@ -1689,7 +1704,8 @@
     "trackingWallet": "ウォレット",
     "wallet": "ウォレット",
     "selectWallet": "ウォレットを選択",
-    "walletHint": "選択したウォレット内の全資産の合計値でこの目標を追跡します。"
+    "walletHint": "選択したウォレット内の全資産の合計値でこの目標を追跡します。",
+    "saveFailed": "目標を保存できませんでした。もう一度お試しください。"
   },
   "recurring": {
     "makeFromTransaction": "この取引から定期取引を作成",
@@ -2444,6 +2460,18 @@
     "performanceCustomAssets": "ウォレットまたは資産",
     "performanceSelectAssets": "ウォレットと資産を選択",
     "performanceBenchmarks": "ベンチマーク",
+    "performanceRisk": "リスク",
+    "performanceRiskHint": "{{start}} から {{end}} まで {{observations}} 件のリターンを観測。Sharpe、Sortino、Calmar には最低 60 件のリターンが必要です。",
+    "performanceRiskHintLimited": "{{start}} から {{end}} まで {{observations}} 件のリターンを観測。期間は利用可能な評価に限定され、Sharpe、Sortino、Calmar には最低 60 件のリターンが必要です。",
+    "performanceRiskSeries": "系列",
+    "performanceRiskObservations": "リターン",
+    "performanceRiskAnnualizedReturn": "年率リターン",
+    "performanceRiskPortfolio": "ポートフォリオ",
+    "performanceRiskVolatility": "ボラティリティ",
+    "performanceRiskMaxDrawdown": "最大ドローダウン",
+    "performanceRiskSharpe": "Sharpe",
+    "performanceRiskSortino": "Sortino",
+    "performanceRiskCalmar": "Calmar",
     "performanceAddBenchmark": "検索して別のベンチマークを追加します。",
     "performanceBenchmarkLimit": "一度に最大5つのベンチマークを比較できます。",
     "performanceNoSelection": "パフォーマンスを計算するには、少なくとも1つのウォレットまたは資産を選択してください。",
@@ -3257,7 +3285,15 @@
       "empty": "エージェントを選んで、財務データとの会話を始めましょう。",
       "openAgents": "エージェントへ",
       "noConversations": "会話はまだありません。",
-      "backToChat": "チャットに戻る"
+      "backToChat": "チャットに戻る",
+      "knowledge": "ナレッジベース",
+      "managedUnavailable": "アシスタントは現在利用できません。しばらくしてからもう一度お試しください。",
+      "notAvailable": "ここではご利用いただけません。",
+      "toolLimit": "手順が多すぎたため、アシスタントが停止しました。小さく分けて質問してください。",
+      "float": "フローティングウィンドウで開く",
+      "dock": "サイドに固定",
+      "move": "ウィンドウを移動",
+      "unknownError": "回答中に問題が発生しました。もう一度お試しください。"
     },
     "form": {
       "createTitle": "新規エージェント",
@@ -3337,7 +3373,31 @@
       "loading": "ツールを読み込み中…"
     },
     "chat": {
-      "placeholder": "{{name}}に話しかける..."
+      "placeholder": "{{name}}に話しかける...",
+      "thinking": "考え中…",
+      "activity": {
+        "accounts": "口座を確認しています…",
+        "transactions": "取引を確認しています…",
+        "budgets": "予算を確認しています…",
+        "categories": "カテゴリを確認しています…",
+        "goals": "目標を確認しています…",
+        "payees": "支払先を確認しています…",
+        "rules": "ルールを確認しています…",
+        "recurring": "定期取引を確認しています…",
+        "assets": "資産を確認しています…",
+        "groups": "共有経費を確認しています…",
+        "reports": "計算しています…",
+        "transfers": "振替を探しています…",
+        "search": "検索しています…",
+        "knowledge": "ナレッジベースを検索しています…",
+        "proposal": "提案を準備しています…",
+        "other": "ツールを使用しています…"
+      },
+      "toolCalls": "ツール呼び出し（{{n}}）",
+      "toolArguments": "引数",
+      "toolResult": "結果",
+      "toolEmpty": "（空）",
+      "toolResultCount": "結果: {{n}}"
     },
     "chart": {
       "noData": "グラフ化するデータがありません"
@@ -4372,6 +4432,51 @@
     },
     "unreadPages": "読み取れなかったページ (スキャンで、モデルが画像を読めません): {{pages}}。これらの行はこの確認に含まれていません。"
   },
+  "reimbursements": {
+    "title": "立替精算・返金",
+    "manage": "管理",
+    "addReimbursements": "精算を追加…",
+    "linkAsReimbursement": "精算として紐付け…",
+    "linkAsTitle": "精算として紐付け",
+    "counterpartsDescription": "この取引を払い戻した支払いや返金を紐付けます。レポートと予算には差引額だけが計上されます。",
+    "anchorsDescription": "この取引が何を払い戻すかを選びます。レポートと予算には差引額だけが計上されます。",
+    "linked": "紐付け済み",
+    "paysBack": "払い戻し先",
+    "noLinks": "まだ何も紐付けられていません",
+    "available": "{{amount}} 利用可能",
+    "amountFor": "{{description}} の金額",
+    "remove": "{{description}} を外す",
+    "netPreview": "計上される差引額: {{amount}}",
+    "link": "紐付け",
+    "searchPlaceholder": "すべての取引を検索…",
+    "results": "検索結果",
+    "suggestions": "候補",
+    "noCandidates": "一致する取引はありません",
+    "overAllocated": "紐付け後に銀行がこの金額を減らしました。レポートでは紐付けが比例して縮小されます。",
+    "saved": "精算を保存しました",
+    "badge": "精算",
+    "badgeTooltip": "払い戻し先に全額紐付け済み",
+    "rowNet": "差引 {{amount}}",
+    "rowLeft": "未紐付け {{amount}}",
+    "sectionEmpty": "この取引を払い戻した支払いや返金を紐付けると、差引額だけが計上されます。",
+    "sectionLinked": "精算に紐付け済み",
+    "sectionNet": "レポートでは {{amount}} として計上",
+    "sectionLeft": "未紐付け {{amount}}",
+    "errors": {
+      "transfer": "振替は精算として紐付けできません。",
+      "excluded": "レポートから除外された取引は精算として紐付けできません。",
+      "notLinkable": "この取引は精算として紐付けできません。",
+      "noAmount": "金額のない取引は精算として紐付けできません。",
+      "category": "無視または振替カテゴリーの取引は精算として紐付けできません。",
+      "groupSplit": "複数人で割り勘にした取引は精算として紐付けできません。",
+      "chain": "精算に別の精算を紐付けることはできません。",
+      "direction": "精算は逆方向の取引である必要があります。",
+      "beyondAmount": "精算はその金額を超えて紐付けできません。",
+      "shrink": "金額は、すでに紐付けられている額より小さくできません。",
+      "unlinkFirstDirection": "方向を変更する前に精算の紐付けを解除してください。",
+      "unlinkFirstGroupSplit": "複数人で分ける前に精算の紐付けを解除してください。"
+    }
+  },
   "notifications": {
     "title": "通知",
     "unread": "未読",
@@ -4536,15 +4641,22 @@
       "max_assistant_messages_per_month": "今月のアシスタントへのメッセージ"
     },
     "reached": {
-      "max_personal_workspaces": "このアカウントは個人ワークスペースの上限({{maximum}})に達しました。新しく作成するには、残りが{{maximum}}未満になるまでワークスペースをアーカイブしてください。",
-      "max_business_workspaces": "このアカウントはビジネスワークスペースの上限({{maximum}})に達しました。新しく作成するには、残りが{{maximum}}未満になるまでワークスペースをアーカイブしてください。",
-      "max_bank_connections": "このアカウントは、作成したワークスペース全体で銀行連携の上限({{maximum}})に達しました。追加するには、残りが{{maximum}}未満になるまで連携を削除してください。",
-      "max_members_per_workspace": "このワークスペースはメンバーの上限({{maximum}})に達しました。追加するには、残りが{{maximum}}未満になるまでメンバーを削除してください。",
-      "max_assistant_messages_per_month": "今月のアシスタントへのメッセージ上限 {{maximum}} 件に達しました。翌月の初日に再びリセットされます。"
+      "max_personal_workspaces_one": "このアカウントは個人ワークスペースの上限({{maximum}})に達しました。新しく作成するには、ワークスペースをアーカイブして空きを作ってください。",
+      "max_personal_workspaces_other": "このアカウントは個人ワークスペースの上限({{maximum}})に達しました。新しく作成するには、ワークスペースをアーカイブして空きを作ってください。",
+      "max_business_workspaces_one": "このアカウントはビジネスワークスペースの上限({{maximum}})に達しました。新しく作成するには、ワークスペースをアーカイブして空きを作ってください。",
+      "max_business_workspaces_other": "このアカウントはビジネスワークスペースの上限({{maximum}})に達しました。新しく作成するには、ワークスペースをアーカイブして空きを作ってください。",
+      "max_bank_connections_one": "このアカウントは、作成したワークスペース全体で銀行連携の上限({{maximum}})に達しました。追加するには、連携を削除して空きを作ってください。",
+      "max_bank_connections_other": "このアカウントは、作成したワークスペース全体で銀行連携の上限({{maximum}})に達しました。追加するには、連携を削除して空きを作ってください。",
+      "max_members_per_workspace_one": "このワークスペースはメンバーの上限({{maximum}})に達しました。追加するには、メンバーを削除して空きを作ってください。",
+      "max_members_per_workspace_other": "このワークスペースはメンバーの上限({{maximum}})に達しました。追加するには、メンバーを削除して空きを作ってください。",
+      "max_assistant_messages_per_month_one": "今月のアシスタントへのメッセージ上限 {{maximum}} 件に達しました。翌月の初日に再びリセットされます。",
+      "max_assistant_messages_per_month_other": "今月のアシスタントへのメッセージ上限 {{maximum}} 件に達しました。翌月の初日に再びリセットされます。"
     },
     "ownerReached": {
-      "max_bank_connections": "このワークスペースの所有者は銀行連携の上限({{maximum}})に達しました。このワークスペースを編集できる人なら誰でも連携を削除できます。所有者の連携が{{maximum}}未満になると、新しい連携を追加できます。",
-      "max_members_per_workspace": "このワークスペースは所有者のメンバー上限({{maximum}})に達しました。追加するには、残りが{{maximum}}未満になるまでメンバーを削除する必要があります。"
+      "max_bank_connections_one": "このワークスペースの所有者は銀行連携の上限({{maximum}})に達しました。このワークスペースを編集できる人なら誰でも連携を削除できます。所有者の連携に空きができると、新しい連携を追加できます。",
+      "max_bank_connections_other": "このワークスペースの所有者は銀行連携の上限({{maximum}})に達しました。このワークスペースを編集できる人なら誰でも連携を削除できます。所有者の連携に空きができると、新しい連携を追加できます。",
+      "max_members_per_workspace_one": "このワークスペースは所有者のメンバー上限({{maximum}})に達しました。追加するには、メンバーを削除して空きを作る必要があります。",
+      "max_members_per_workspace_other": "このワークスペースは所有者のメンバー上限({{maximum}})に達しました。追加するには、メンバーを削除して空きを作る必要があります。"
     },
     "none": "{{label}}:このインスタンスでのこのアカウントの上限は0のため、追加できません。",
     "ownerNone": "{{label}}:このインスタンスでのこのワークスペースの所有者の上限は0のため、追加できません。",
@@ -4578,5 +4690,21 @@
     "range": "{{total}}件中 {{from}}–{{to}}件",
     "updated": "ワークスペースを更新しました",
     "managedBy": "管理者: {{email}}"
+  },
+  "invitation": {
+    "title": "ワークスペースへの招待",
+    "summary": "{{inviter}} さんがあなたを「{{workspace}}」に{{role}}として招待しました。",
+    "summaryNoInviter": "「{{workspace}}」に{{role}}として招待されています。",
+    "sentTo": "{{email}} 宛て。{{date}} まで有効です。",
+    "accept": "招待を承諾",
+    "joined": "{{workspace}} に参加しました",
+    "signInToAccept": "サインインして承諾",
+    "createAccountHint": "{{email}} のアカウントがまだありませんか？パスワードを決めてアカウントを作成し、参加できます。",
+    "createAccount": "アカウントを作成して参加",
+    "otherAccount": "{{current}} でサインインしていますが、この招待は {{email}} 宛てです。そのアドレスでサインインして承諾してください。",
+    "switchAccount": "別のアカウントでサインイン",
+    "gone": "この招待は無効になっています。送信者に新しい招待を依頼してください。",
+    "missing": "このリンクは不完全です。招待のリンクをもう一度開いてください。",
+    "accountExists": "このアドレスのアカウントは既に存在します。サインインして招待を承諾してください。"
   }
 }

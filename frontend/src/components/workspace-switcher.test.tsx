@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { DOCS_URL, WorkspaceSwitcher } from '@/components/workspace-switcher'
+import { AssistantContext } from '@/contexts/assistant-context'
 import { renderWithProviders, t } from '@/test/utils'
 
 const WORKSPACE = {
@@ -24,20 +25,32 @@ vi.mock('@/contexts/workspace-context', () => ({
   }),
 }))
 
+const account = vi.hoisted(() => ({ email: 'someone@example.com', isHolder: false }))
 vi.mock('@/contexts/auth-context', () => ({
   useAuth: () => ({
-    user: { id: 'user-1', email: 'someone@example.com', is_superuser: false, is_2fa_enabled: false },
+    user: {
+      id: 'user-1',
+      email: account.email,
+      is_superuser: false,
+      is_2fa_enabled: false,
+      is_account_holder: account.isHolder,
+    },
     logout: vi.fn(),
   }),
 }))
 
-const flags = vi.hoisted(() => ({ pluginsEnabled: false, managedInstance: false }))
+const flags = vi.hoisted(() => ({
+  pluginsEnabled: false,
+  managedInstance: false,
+  accountManagementUrl: null as string | null,
+}))
 vi.mock('@/hooks/use-feature-flags', () => ({
   useFeatureFlags: () => ({
     isLoading: false,
     agentsEnabled: false,
     pluginsEnabled: flags.pluginsEnabled,
     managedInstance: flags.managedInstance,
+    accountManagementUrl: flags.accountManagementUrl,
   }),
 }))
 
@@ -67,6 +80,9 @@ afterEach(() => {
   navigate.mockReset()
   flags.pluginsEnabled = false
   flags.managedInstance = false
+  flags.accountManagementUrl = null
+  account.email = 'someone@example.com'
+  account.isHolder = false
 })
 
 function renderSwitcher(
@@ -138,7 +154,7 @@ it('says which limit filled when the new workspace is refused', async () => {
 
   await waitFor(() =>
     expect(api.toastError).toHaveBeenCalledWith(
-      t('quota.reached.max_business_workspaces', { maximum: 1 }),
+      t('quota.reached.max_business_workspaces', { maximum: 1, count: 1 }),
       undefined,
     ),
   )
@@ -157,7 +173,7 @@ it('stops before the attempt when the chosen kind is already full', async () => 
   await openCreateDialog(user)
 
   expect(await screen.findByRole('alert')).toHaveTextContent(
-    t('quota.reached.max_personal_workspaces', { maximum: 1 }),
+    t('quota.reached.max_personal_workspaces', { maximum: 1, count: 1 }),
   )
   expect(screen.queryByRole('link', { name: t('quota.learnMore') })).not.toBeInTheDocument()
   expect(screen.getByRole('button', { name: t('common.create') })).toBeDisabled()
@@ -270,4 +286,134 @@ it('groups sign-in and the access log under security and privacy on a hosted ins
   await user.keyboard('{Enter}')
 
   expect(onAccessLog).toHaveBeenCalled()
+})
+
+async function openMenuOnExportItem() {
+  const user = userEvent.setup()
+  renderSwitcher()
+  await user.click(screen.getByRole('button', { name: /Personal/ }))
+  // The export entry is on every menu, so its presence says the menu is open.
+  await screen.findByRole('menuitem', {
+    name: t(flags.managedInstance ? 'backup.exportMyData' : 'backup.button'),
+  })
+}
+
+it('links the account holder to their subscription with their email on a hosted instance', async () => {
+  flags.managedInstance = true
+  flags.accountManagementUrl = 'https://example.com/account'
+  account.isHolder = true
+  account.email = 'some+one@example.com'
+
+  await openMenuOnExportItem()
+
+  const link = screen.getByRole('menuitem', { name: t('nav.mySubscription') })
+  expect(link).toHaveAttribute('href', 'https://example.com/account?email=some%2Bone%40example.com')
+  expect(link).toHaveAttribute('target', '_blank')
+  expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+})
+
+it('keeps a query the operator put on the subscription page', async () => {
+  flags.managedInstance = true
+  flags.accountManagementUrl = 'https://example.com/account?lang=pt'
+  account.isHolder = true
+
+  await openMenuOnExportItem()
+
+  expect(screen.getByRole('menuitem', { name: t('nav.mySubscription') })).toHaveAttribute(
+    'href',
+    'https://example.com/account?lang=pt&email=someone%40example.com',
+  )
+})
+
+it('leaves the menu whole when the subscription page is not a valid address', async () => {
+  flags.managedInstance = true
+  flags.accountManagementUrl = 'https://[::1'
+  account.isHolder = true
+
+  await openMenuOnExportItem()
+
+  expect(screen.queryByRole('menuitem', { name: t('nav.mySubscription') })).not.toBeInTheDocument()
+  expect(screen.getByRole('menuitem', { name: t('auth.securityAndPrivacy') })).toBeInTheDocument()
+})
+
+it('shows no subscription link to a person only invited to a workspace', async () => {
+  flags.managedInstance = true
+  flags.accountManagementUrl = 'https://example.com/account'
+
+  await openMenuOnExportItem()
+
+  expect(screen.queryByRole('menuitem', { name: t('nav.mySubscription') })).not.toBeInTheDocument()
+})
+
+it('shows no subscription link when the operator set no page', async () => {
+  flags.managedInstance = true
+  account.isHolder = true
+
+  await openMenuOnExportItem()
+
+  expect(screen.queryByRole('menuitem', { name: t('nav.mySubscription') })).not.toBeInTheDocument()
+})
+
+it('never shows the subscription link on a self-hosted instance', async () => {
+  flags.accountManagementUrl = 'https://example.com/account'
+  account.isHolder = true
+
+  await openMenuOnExportItem()
+
+  expect(screen.queryByRole('menuitem', { name: t('nav.mySubscription') })).not.toBeInTheDocument()
+})
+
+function renderWithAssistant(assistant: { available: boolean; ask: () => void; open: () => void }) {
+  return renderWithProviders(
+    <AssistantContext.Provider value={assistant}>
+      <WorkspaceSwitcher
+        onChangePassword={vi.fn()}
+        onTwoFactor={vi.fn()}
+        onPasskeys={vi.fn()}
+        onBackup={vi.fn()}
+        onAccessLog={vi.fn()}
+        onUsageLimits={vi.fn()}
+        onUpdateAvailable={vi.fn()}
+        agentsEnabled
+        localAuthEnabled
+      />
+    </AssistantContext.Provider>,
+  )
+}
+
+it('opens the agents page from the account menu on a self-hosted instance', async () => {
+  const assistant = { available: true, ask: vi.fn(), open: vi.fn() }
+  const user = userEvent.setup()
+  renderWithAssistant(assistant)
+
+  await user.click(screen.getByRole('button', { name: /Personal/ }))
+  await user.click(await screen.findByRole('menuitem', { name: t('nav.aiAgents') }))
+
+  expect(navigate).toHaveBeenCalledWith('/agents')
+  expect(assistant.open).not.toHaveBeenCalled()
+})
+
+it('opens the chat with the assistant instead of the agents page on a hosted instance', async () => {
+  flags.managedInstance = true
+  const assistant = { available: true, ask: vi.fn(), open: vi.fn() }
+  const user = userEvent.setup()
+  renderWithAssistant(assistant)
+
+  await user.click(screen.getByRole('button', { name: /Personal/ }))
+  await user.click(await screen.findByRole('menuitem', { name: t('nav.assistant') }))
+
+  expect(assistant.open).toHaveBeenCalled()
+  expect(navigate).not.toHaveBeenCalledWith('/agents')
+  expect(screen.queryByRole('menuitem', { name: t('nav.aiAgents') })).not.toBeInTheDocument()
+})
+
+it('leaves the assistant out of the menu on a hosted instance when the chat cannot open', async () => {
+  flags.managedInstance = true
+  const user = userEvent.setup()
+  renderWithAssistant({ available: false, ask: vi.fn(), open: vi.fn() })
+
+  await user.click(screen.getByRole('button', { name: /Personal/ }))
+  await screen.findByRole('menuitem', { name: t('backup.exportMyData') })
+
+  expect(screen.queryByRole('menuitem', { name: t('nav.assistant') })).not.toBeInTheDocument()
 })

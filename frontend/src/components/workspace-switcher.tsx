@@ -6,9 +6,10 @@ import { useMutation } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { useAuth } from '@/contexts/auth-context'
 import { useWorkspace } from '@/contexts/workspace-context'
+import { useAssistant } from '@/contexts/assistant-context'
 import { workspaces as workspacesApi } from '@/lib/api'
 import { useQuotaNotice } from '@/hooks/use-quota'
-import { fullCounter } from '@/lib/quota'
+import { fullCounter, noWorkspaceAllowed } from '@/lib/quota'
 import { resolveSupportedLang } from '@/lib/i18n'
 import { useChooseLanguage } from '@/hooks/use-choose-language'
 import { cn } from '@/lib/utils'
@@ -128,6 +129,7 @@ export function WorkspaceSwitcher({
   const { openLibrary } = useLibrary()
   const navigate = useNavigate()
   const { pluginsEnabled, managedInstance } = useFeatureFlags()
+  const assistant = useAssistant()
   const { current, workspaces, switchWorkspace, refresh } = useWorkspace()
   const { user, logout } = useAuth()
   const [createOpen, setCreateOpen] = useState(false)
@@ -140,6 +142,8 @@ export function WorkspaceSwitcher({
   // The chosen kind is already at its limit: say so before the attempt.
   const kindFull = fullCounter(quotaNotice.quotas, `max_${newKind}_workspaces`)
   const hasUsageLimits = (quotaNotice.quotas?.counters.length ?? 0) > 0
+  // A guest with no room for a workspace of their own is not offered one.
+  const cannotCreate = noWorkspaceAllowed(quotaNotice.quotas)
 
   const createMutation = useMutation({
     mutationFn: () =>
@@ -245,13 +249,15 @@ export function WorkspaceSwitcher({
             <Settings size={14} />
             <span className="flex-1">{t('workspace.settingsMenu', 'Workspace settings')}</span>
           </DropdownMenuItem>
-          <DropdownMenuItem
-            onClick={() => setCreateOpen(true)}
-            className="flex items-center gap-2"
-          >
-            <Plus size={14} />
-            <span className="flex-1">{t('workspace.create', 'New workspace')}</span>
-          </DropdownMenuItem>
+          {!cannotCreate && (
+            <DropdownMenuItem
+              onClick={() => setCreateOpen(true)}
+              className="flex items-center gap-2"
+            >
+              <Plus size={14} />
+              <span className="flex-1">{t('workspace.create', 'New workspace')}</span>
+            </DropdownMenuItem>
+          )}
 
           <DropdownMenuSeparator />
 
@@ -287,13 +293,14 @@ export function WorkspaceSwitcher({
             </DropdownMenuItem>
           )}
 
-          {agentsEnabled && (
+          {agentsEnabled && (!managedInstance || assistant.available) && (
             <DropdownMenuItem
-              onClick={() => navigate('/agents')}
+              // On a managed instance the entry is the workspace's assistant (ADR 0064).
+              onClick={() => (managedInstance ? assistant.open() : navigate('/agents'))}
               className="flex items-center gap-2"
             >
               <Sparkles size={14} />
-              {t('nav.aiAgents')}
+              {managedInstance ? t('nav.assistant') : t('nav.aiAgents')}
             </DropdownMenuItem>
           )}
 

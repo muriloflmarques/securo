@@ -86,7 +86,7 @@ export function useCreateTransaction({ onDone }: { onDone: () => void }) {
       queryClient.invalidateQueries({ queryKey: ['goals'] })
       toast.success(t('transactions.created'))
       if (variables.action === 'saveAndNew') {
-        resetForm(null)
+        resetForm({ date: variables.tx.date, account_id: variables.tx.account_id })
       } else if (variables.action === 'saveAndDuplicate') {
         resetForm(variables.tx)
       } else {

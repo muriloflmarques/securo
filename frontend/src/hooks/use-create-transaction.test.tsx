@@ -104,14 +104,17 @@ describe('useCreateTransaction', () => {
     expect(onDone).not.toHaveBeenCalled()
   })
 
-  it('keeps the dialog open with an empty form on save and new', async () => {
+  it('keeps only the date and account on save and new', async () => {
     const onDone = vi.fn()
     const { result } = renderHook(() => useCreateTransaction({ onDone }), { wrapper })
     act(() => result.current.resetForm(tx))
 
     act(() => result.current.create(tx, undefined, undefined, undefined, 'saveAndNew'))
 
-    await waitFor(() => expect(result.current.duplicateDraft).toBeNull())
+    await waitFor(() => expect(result.current.duplicateDraft).toEqual({
+      date: '2026-09-23',
+      account_id: 'acc-1',
+    }))
     expect(result.current.formResetKey).toBe(2)
     expect(onDone).not.toHaveBeenCalled()
   })

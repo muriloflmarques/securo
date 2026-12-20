@@ -1,23 +1,33 @@
-# Docker, how to run
+# Home Server update
 -----------------------------------------------------------------------
-Once on Linux, navigate to "cd repo/securo" and then run
-	git pull
+On the Linux server, update the hosting branch:
 
-Now it's necessary to build the image again without cache
-	docker compose build --no-cache frontend
-ou
-	docker compose build --no-cache
+	cd ~/repo/securo
+	git switch hosting-linux
+	git pull --ff-only origin hosting-linux
 
-Apply migrations using the updated backend image	
-	docker compose run --rm backend alembic upgrade head
+Build every application image from the updated source. The migrate,
+backend, worker and beat services have separate image names, so all must
+be rebuilt together. This also rebuilds the frontend when needed.
 
-Then, recreate the running container
-	docker compose up --detach --no-deps frontend
-ou
-	docker compose up --detach --no-deps
+	docker compose build migrate backend celery-worker celery-beat frontend
 
-Verify the database revision
-	docker compose exec backend alembic current
+Start the stack. Compose runs the migrate service before starting services
+that depend on it. Wait for the command to finish.
 
-Refresh the browser
+	docker compose up -d
+	docker compose ps
+
+The migrate service should exit successfully, the backend should be healthy,
+and the frontend and workers should be running. Refresh the browser and
+check that the application loads.
+
+If startup fails, inspect the logs before retrying:
+
+	docker compose logs --tail=100 migrate backend
+	docker compose run --rm --no-deps --entrypoint alembic backend heads
+	docker compose run --rm --no-deps --entrypoint alembic backend current
+
+The current revision should match the backend head. Do not stamp a revision
+or remove the database volume to bypass a migration error.
 -----------------------------------------------------------------------

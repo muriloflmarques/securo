@@ -369,7 +369,10 @@ export function PluginConnectionDialog({
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !mutation.isPending) onClose() }}>
-      <DialogContent className="sm:max-w-md">
+      {/* The form grows with the plugin (several integrations to choose from, any number of fields),
+          so the dialog scrolls instead of running past the screen. It scrolls whole: on a phone held
+          sideways a pinned title and buttons would leave the fields no room. */}
+      <DialogContent className="max-h-[calc(100dvh-2rem)] grid-cols-[minmax(0,1fr)] overflow-y-auto overscroll-contain sm:max-w-md">
         <DialogHeader>
           <DialogTitle>
             {connection
@@ -521,7 +524,7 @@ function RemoveConnectionDialog({
   onDone,
 }: {
   connection: PluginConnection
-  /** It syncs as a connected bank: removing it disconnects that bank, accounts included. */
+  /** It syncs as a connected bank: removing it disconnects that bank and keeps its accounts as manual ones. */
   syncsAsBank: boolean
   onClose: () => void
   onDone: () => void
@@ -542,7 +545,7 @@ function RemoveConnectionDialog({
         <DialogHeader>
           <DialogTitle>{t('plugins.connections.removeTitle', { name: connection.name })}</DialogTitle>
           <DialogDescription>
-            {t(syncsAsBank ? 'plugins.connections.removeBankHint' : 'plugins.connections.removeHint')}
+            {t(syncsAsBank ? 'plugins.connections.removeBankHint' : 'plugins.connections.removeHint', { name: connection.name })}
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>

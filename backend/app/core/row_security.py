@@ -165,6 +165,43 @@ async def maker_for_row(session_maker: Any, table: str, row_id: uuid.UUID) -> An
     return session_maker if workspace_id is None else scoped_maker(session_maker, workspace_id)
 
 
+async def provider_connection_ids(
+    session: AsyncSession, provider: str, external_id: str
+) -> list[uuid.UUID]:
+    """The bank connections a provider's own id names, in any workspace.
+
+    For a caller that knows no workspace yet, like a provider's webhook. On,
+    the policy would hide every row from an unbound session, so a definer
+    function answers with the ids alone.
+    """
+    if not enabled():
+        from app.models.bank_connection import BankConnection
+
+        found = await session.scalars(
+            select(BankConnection.id).where(
+                BankConnection.provider == provider,
+                BankConnection.external_id == external_id,
+            )
+        )
+        return list(found)
+    found = await session.scalars(
+        text("SELECT securo_provider_connections(:provider, :external)"),
+        {"provider": provider, "external": external_id},
+    )
+    return [uuid.UUID(str(value)) for value in found]
+
+
+async def row_workspace(session: AsyncSession, table: str, row_id: uuid.UUID) -> uuid.UUID | None:
+    """The workspace one row of a lookup table belongs to (None when off or gone)."""
+    if not enabled():
+        return None
+    if table not in LOOKUP_TABLES:
+        raise ValueError(f"{table} is not a lookup table")
+    return await session.scalar(
+        text("SELECT securo_row_workspace(:table, :id)"), {"table": table, "id": row_id}
+    )
+
+
 # --- What the owner sets up ---------------------------------------------------
 
 def covered_tables(tables: dict[str, Table]) -> list[str]:
@@ -180,6 +217,8 @@ def setup_statements(tables: dict[str, Table], role: str, schema: str, quote: An
     viewer = "NULLIF(current_setting('app.user_id', true), '')::uuid"
     # A category line whose category leaves it out of income and expense.
     outside = "COALESCE(c.treat_as_transfer OR c.is_ignored, false)"
+    # A credit whose own category makes it money back (`is_money_back`).
+    money_back = "(t.type = 'credit' AND NOT COALESCE(rc.is_income, true))"
     out = [
         f"GRANT USAGE ON SCHEMA {sch} TO {rol}",
         f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA {sch} TO {rol}",
@@ -211,23 +250,41 @@ def setup_statements(tables: dict[str, Table], role: str, schema: str, quote: An
         # transfer-like or ignored category of its own, or category lines
         # (ADR 0017): the row category's two flags, whether any line counts
         # (NULL without lines), and how much of the lines is transfer-like and
-        # how much is out of income and expense. No category ids or names.
-        f"CREATE OR REPLACE FUNCTION {sch}.securo_shared_classification() "
+        # how much is out of income and expense. For a credit, also whether it
+        # is money back on spending rather than income (#1177), and how much of
+        # its counting lines is. No category ids or names. Dropped first:
+        # CREATE OR REPLACE cannot add a column to what a function returns.
+        # New columns go last, so a process on the previous version, which
+        # names the ones it knows by position, keeps reading it.
+        f"DROP FUNCTION IF EXISTS {sch}.securo_shared_classification()",
+        f"CREATE FUNCTION {sch}.securo_shared_classification() "
         "RETURNS TABLE (transaction_id uuid, transfer boolean, ignored boolean, "
-        "lines_counting boolean, transfer_amount numeric, outside_amount numeric) "
+        "lines_counting boolean, transfer_amount numeric, outside_amount numeric, "
+        "money_back boolean, money_back_amount numeric) "
         "LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $f$ "
         "SELECT t.id, COALESCE(rc.treat_as_transfer, false), COALESCE(rc.is_ignored, false), "
         f"bool_or(NOT {outside}) FILTER (WHERE l.id IS NOT NULL), "
         "sum(l.amount) FILTER (WHERE c.treat_as_transfer), "
-        f"sum(l.amount) FILTER (WHERE l.id IS NOT NULL AND {outside}) "
+        f"sum(l.amount) FILTER (WHERE l.id IS NOT NULL AND {outside}), "
+        f"{money_back} AND count(l.id) = 0, "
+        f"sum(l.amount) FILTER (WHERE t.type = 'credit' AND NOT c.is_income AND NOT {outside}) "
         f"FROM {sch}.transactions t "
         f"LEFT JOIN {sch}.categories rc ON rc.id = t.category_id "
         f"LEFT JOIN {sch}.transaction_category_lines l ON l.transaction_id = t.id "
         f"LEFT JOIN {sch}.categories c ON c.id = l.category_id "
         f"WHERE t.id IN (SELECT {sch}.securo_shared_with_viewer()) "
         f"AND t.workspace_id IS DISTINCT FROM {current} "
-        "GROUP BY t.id, rc.treat_as_transfer, rc.is_ignored "
-        "HAVING COALESCE(rc.treat_as_transfer OR rc.is_ignored, false) OR count(l.id) > 0 $f$",
+        "GROUP BY t.id, rc.treat_as_transfer, rc.is_ignored, rc.is_income "
+        f"HAVING COALESCE(rc.treat_as_transfer OR rc.is_ignored, false) OR {money_back} "
+        "OR count(l.id) > 0 $f$",
+        # Which bank connections a provider's own id for them names, for a
+        # webhook that knows nothing else (issue #2210). Their ids and nothing
+        # else; `securo_row_workspace` then binds each one's workspace.
+        f"CREATE OR REPLACE FUNCTION {sch}.securo_provider_connections(p_provider text, p_external text) "
+        "RETURNS SETOF uuid "
+        "LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $f$ "
+        f"SELECT id FROM {sch}.bank_connections "
+        "WHERE provider = p_provider AND external_id = p_external $f$",
         # How many bank connections the workspaces a user created hold, for the
         # quota (ADR 0049). A count and nothing else: returning rows here would
         # be a hole in the boundary.
@@ -252,6 +309,7 @@ def setup_statements(tables: dict[str, Table], role: str, schema: str, quote: An
         "securo_row_workspace(text, uuid)",
         "securo_shared_with_viewer()",
         "securo_shared_classification()",
+        "securo_provider_connections(text, text)",
         "securo_owned_bank_connections(uuid)",
         "securo_owned_assistant_messages(uuid, timestamptz, timestamptz)",
     ):

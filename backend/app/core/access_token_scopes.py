@@ -37,7 +37,7 @@ _ROUTE_RESOURCES: dict[str, tuple[str, ...]] = {
     "budgets": ("/api/budgets",),
     "goals": ("/api/goals",),
     "recurring": ("/api/recurring-transactions",),
-    "assets": ("/api/assets", "/api/asset-groups"),
+    "assets": ("/api/assets", "/api/asset-groups", "/api/price-history"),
     "reports": ("/api/reports", "/api/dashboard"),
     "invoices": ("/api/invoices", "/api/invoice-schedules"),
 }
@@ -51,6 +51,12 @@ _OPEN_TO_ANY_TOKEN: tuple[str, ...] = (
     "/api/timezones",
     "/api/auth/token-info",
 )
+
+# Routes no token ever opens, because no user is behind them: a provider's
+# webhook is checked by its signature (HMAC over the raw body), never by a
+# session or a token. Listed so the decision is written down, and kept out of
+# every resource above.
+NO_TOKEN_ROUTES: tuple[str, ...] = ("/api/webhooks",)
 
 RESOURCES: tuple[str, ...] = tuple(_ROUTE_RESOURCES)
 
@@ -85,6 +91,8 @@ def required_scope(method: str, path: str) -> Optional[str]:
 
     Returns "" for reference data any token may read.
     """
+    if any(_matches(path, p) for p in NO_TOKEN_ROUTES):
+        return None
     is_read = method.upper() in _READ_METHODS
     if is_read and any(_matches(path, p) for p in _OPEN_TO_ANY_TOKEN):
         return ""

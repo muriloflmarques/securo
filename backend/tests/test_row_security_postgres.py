@@ -29,6 +29,7 @@ from app.core.database import Base, get_async_session
 from app.main import app
 from app.models import *  # noqa: F401,F403
 from app.models.transaction import Transaction
+from tests.pg_teardown import run_teardown
 from tests.test_workspace_boundary_schema import VIA_PARENT as BOUNDARY_VIA_PARENT
 
 A, B = uuid.uuid4(), uuid.uuid4()
@@ -115,11 +116,11 @@ async def stack(postgres_sessions, monkeypatch):
                     await conn.exec_driver_sql(statement)
         yield made
     finally:
-        await app.dispose()
-        async with owner.begin() as conn:
-            await conn.exec_driver_sql(f"DROP OWNED BY {role}")
-            await conn.exec_driver_sql(f"DROP ROLE {role}")
-        await owner.dispose()
+        try:
+            await app.dispose()
+            await run_teardown(owner, f"DROP OWNED BY {role}", f"DROP ROLE {role}")
+        finally:
+            await owner.dispose()
 
 
 @asynccontextmanager
@@ -260,6 +261,41 @@ async def test_the_quota_counts_connections_across_workspaces_and_reads_nothing_
     async with stack.owner() as session:
         public = await session.scalar(text(
             "SELECT has_function_privilege('public', 'securo_owned_bank_connections(uuid)', 'EXECUTE')"
+        ))
+        assert public is False
+
+
+async def test_a_provider_webhook_finds_its_connections_by_id_alone(stack):
+    """Issue #2210: Pluggy's webhook knows only the item id. Unbound, the
+    restricted role reads no connection, and the definer function answers with
+    the ids the provider's id names, in any workspace, and nothing else."""
+    from app.services import pluggy_webhook_service
+
+    await _seed(stack)
+    connections = TABLES["bank_connections"]
+    mine, theirs = stack.rows["bank_connections", A]["id"], stack.rows["bank_connections", B]["id"]
+    async with _unchecked(stack) as session:
+        for row_id, item in ((mine, "item-a"), (theirs, "item-b")):
+            await session.execute(
+                connections.update().where(connections.c.id == row_id).values(provider="pluggy", external_id=item)
+            )
+    async with stack.app() as session:
+        assert await session.scalar(select(func.count()).select_from(connections)) == 0
+        assert await row_security.provider_connection_ids(session, "pluggy", "item-a") == [mine]
+        assert await row_security.provider_connection_ids(session, "pluggy", "item-b") == [theirs]
+        assert await row_security.provider_connection_ids(session, "enable_banking", "item-a") == []
+        assert await row_security.provider_connection_ids(session, "pluggy", "item-unknown") == []
+        # The webhook then binds each connection's own workspace to load it.
+        found = await pluggy_webhook_service._connections(session, "item-b")
+        assert [(c.id, c.workspace_id) for c in found] == [(theirs, B)]
+    async with stack.bound(A)() as session:
+        # Bound to one workspace, the ids of another's connection still come
+        # back, and the rows stay hidden.
+        assert await row_security.provider_connection_ids(session, "pluggy", "item-b") == [theirs]
+        assert await session.scalar(select(func.count()).select_from(connections)) == 1
+    async with stack.owner() as session:
+        public = await session.scalar(text(
+            "SELECT has_function_privilege('public', 'securo_provider_connections(text, text)', 'EXECUTE')"
         ))
         assert public is False
 
@@ -663,6 +699,65 @@ async def test_a_bill_whose_account_moved_away_writes_nothing(stack, monkeypatch
     assert pointer == date(2026, 1, 1)
 
 
+async def test_recurring_job_links_a_manual_bill_charge_only_inside_its_workspace(stack, monkeypatch):
+    """A bill with auto_generate off is still visited, to link the charge that paid it.
+
+    Each workspace's charge goes to its own bill and nothing is generated. A bill
+    whose account moved to the other workspace links nothing, not even the
+    matching charge now on that account.
+    """
+    from app.tasks import recurring_tasks
+
+    owners = await _add_workspaces(stack)
+    table, accounts = TABLES["recurring_transactions"], TABLES["accounts"]
+    charges, bills = {}, {}
+    async with _unchecked(stack) as session:
+        for workspace, user in owners.items():
+            account = _row(accounts, workspace_id=workspace, user_id=user, type="checking", currency="USD")
+            await session.execute(insert(accounts).values(**account))
+            bill = _row(
+                table, workspace_id=workspace, user_id=user, account_id=account["id"], type="debit",
+                currency="USD", amount=Decimal("80"), description="Gym", frequency="monthly",
+                weekend_adjustment="none", is_active=True, auto_generate=False,
+                start_date=date(2026, 1, 5), day_of_month=5, next_occurrence=date(2026, 1, 5),
+                end_date=date(2026, 1, 31),
+            )
+            await session.execute(insert(table).values(**bill))
+            charge = _row(
+                TABLES["transactions"], workspace_id=workspace, user_id=user, account_id=account["id"],
+                type="debit", currency="USD", amount=Decimal("80"), description="Gym",
+                date=date(2026, 1, 5), source="sync", status="posted", is_ignored=False,
+            )
+            await session.execute(insert(TABLES["transactions"]).values(**charge))
+            charges[workspace], bills[workspace] = charge["id"], bill
+        # A's second bill points at B's account: the policy hides that account
+        # from A, so B's charge is left to B's bill. Started a day earlier, as
+        # two bills of one person with the same name and start are one bill.
+        moved = _row(
+            table, workspace_id=A, user_id=owners[A], account_id=bills[B]["account_id"], type="debit",
+            currency="USD", amount=Decimal("80"), description="Gym", frequency="monthly",
+            weekend_adjustment="none", is_active=True, auto_generate=False,
+            start_date=date(2026, 1, 4), day_of_month=5, next_occurrence=date(2026, 1, 5),
+            end_date=date(2026, 1, 31),
+        )
+        await session.execute(insert(table).values(**moved))
+
+    class Engine:
+        async def dispose(self):
+            pass
+
+    monkeypatch.setattr(recurring_tasks, "_make_session_maker", lambda: (Engine(), stack.app))
+    assert await recurring_tasks._generate_all() == 0
+    async with stack.owner() as session:
+        linked = dict((await session.execute(
+            select(Transaction.id, Transaction.recurring_transaction_id)
+        )).all())
+        pointers = dict((await session.execute(select(table.c.id, table.c.next_occurrence))).all())
+    assert linked == {charges[A]: bills[A]["id"], charges[B]: bills[B]["id"]}
+    assert pointers[bills[A]["id"]] == pointers[bills[B]["id"]] == date(2026, 2, 5)
+    assert pointers[moved["id"]] == date(2026, 1, 5)
+
+
 async def test_an_access_token_sees_nothing_shared(stack):
     """A token's request is bound without its creator, so the shared policy gives it nothing."""
     from types import SimpleNamespace
@@ -738,3 +833,44 @@ async def test_the_api_works_under_the_restricted_role(stack, monkeypatch):
             assert patched.status_code == 404
             for path in ("/api/transactions", "/api/dashboard/summary", "/api/budgets", "/api/payees"):
                 assert (await client.get(path, headers=headers)).status_code == 200, path
+
+
+async def test_admin_workspace_credentials_see_each_workspace(stack, monkeypatch):
+    """Admin routes bind no workspace; the credentials service binds each one it reads."""
+    import secrets as token_secrets
+
+    from pydantic import SecretStr
+
+    from app.agents.services.crypto import _fernet
+    from app.services import provider_settings
+
+    monkeypatch.setattr(get_settings(), "secret_key", SecretStr(token_secrets.token_hex(32)))
+    monkeypatch.setattr(get_settings(), "pluggy_client_id", "instance-client")
+    monkeypatch.setattr(get_settings(), "pluggy_client_secret", SecretStr("instance-secret"))
+    _fernet.cache_clear()
+    await _seed(stack)
+    async with _unchecked(stack) as session:
+        table = TABLES["bank_connections"]
+        await session.execute(insert(table).values(**_row(table, workspace_id=A, provider="pluggy")))
+    own = {"pluggy_client_id": "own-client", "pluggy_client_secret": "own-secret"}
+
+    try:
+        async with stack.app() as session:
+            listed = {
+                row["workspace_id"]: row["connections"]
+                for row in await provider_settings.workspace_provider_status(session, "pluggy")
+            }
+            assert listed[A] == 1 and listed[B] == 0
+            # A's item lives under the instance client: moving A away is refused,
+            # which needs its connection to be visible here.
+            with pytest.raises(provider_settings.ProviderAccountChangeError):
+                await provider_settings.set_workspace_credentials(session, "pluggy", A, own)
+            await provider_settings.set_workspace_credentials(session, "pluggy", B, own)
+        async with stack.bound(B)() as session:
+            resolved = await provider_settings.resolve_settings(session, B)
+            assert resolved.pluggy_client_id == "own-client"
+        async with stack.bound(A)() as session:
+            resolved = await provider_settings.resolve_settings(session, A)
+            assert resolved.pluggy_client_id == "instance-client"
+    finally:
+        _fernet.cache_clear()

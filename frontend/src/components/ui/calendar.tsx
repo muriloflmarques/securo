@@ -78,8 +78,8 @@ function Calendar({
 
   const monthStart = startOfMonth(viewMonth)
   const monthEnd = endOfMonth(viewMonth)
-  const calStart = startOfWeek(monthStart, { locale })
-  const calEnd = endOfWeek(monthEnd, { locale })
+  const calStart = startOfWeek(monthStart, { weekStartsOn: 1 })
+  const calEnd = endOfWeek(monthEnd, { weekStartsOn: 1 })
 
   const weeks: Date[][] = []
   let day = calStart
@@ -143,7 +143,13 @@ function Calendar({
         <>
           <div className="grid grid-cols-7 mb-1">
             {weekdayLabels.map((label, i) => (
-              <div key={i} className="text-center text-[11px] font-medium text-muted-foreground py-1">
+              <div
+                key={i}
+                className={cn(
+                  'text-center text-[11px] py-1',
+                  i >= 5 ? 'font-extrabold text-foreground' : 'font-medium text-muted-foreground',
+                )}
+              >
                 {label}
               </div>
             ))}

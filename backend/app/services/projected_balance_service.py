@@ -8,7 +8,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.app_clock import app_today
 from app.models.account import Account
-from app.services.fx_rate_service import convert
 
 
 SPENDABLE_ACCOUNT_TYPES = ("checking", "savings")
@@ -43,6 +42,8 @@ async def get_projected_available_balance(
     cutoff: date,
     primary_currency: str,
     account_ids: Optional[list[uuid.UUID]] = None,
+    open_accounts: Optional[list[Account]] = None,
+    cutoff_rates: Optional[dict[str, Optional[Decimal]]] = None,
 ) -> tuple[float, float, float]:
     """Compute current and projected available balance in primary currency.
 
@@ -60,12 +61,17 @@ async def get_projected_available_balance(
     from app.services.dashboard_service import (
         _get_forecast_transactions,
         _get_recurring_projections,
-        _total_balance_by_currency,
+        _balances_by_currency_for_types,
+        _sum_to_primary,
     )
 
-    current_by_currency = await _total_balance_by_currency(
-        session, workspace_id, cutoff, spendable_ids
-    )
+    accounts = None if open_accounts is None else [
+        account for account in open_accounts if account.id in spendable_ids
+    ]
+    current_by_currency = (await _balances_by_currency_for_types(
+        session, workspace_id, cutoff, spendable_ids, {"selected": None},
+        accounts=accounts,
+    ))["selected"]
     projected_by_currency = dict(current_by_currency)
 
     today = app_today()
@@ -116,12 +122,9 @@ async def get_projected_available_balance(
             )
 
     async def total_primary(amounts: dict[str, float]) -> float:
-        total = 0.0
-        for currency, amount in amounts.items():
-            converted, _ = await convert(
-                session, Decimal(str(amount)), currency, primary_currency, cutoff
-            )
-            total += float(converted)
+        total, _ = await _sum_to_primary(
+            session, amounts, primary_currency, cutoff, cutoff_rates
+        )
         return round(total, 2)
 
     available = await total_primary(current_by_currency)
